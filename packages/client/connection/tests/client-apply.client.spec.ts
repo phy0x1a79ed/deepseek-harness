@@ -89,14 +89,14 @@ describe('connection client apply', () => {
   // authenticating TLS front. isLoopback stays narrow so the native path-open
   // affordance is not widened with it.
   it('trusts an https: page for settings while still reporting it as non-loopback', async () => {
-    ;(globalThis as Win).location = { hostname: '10.74.81.84', search: '', protocol: 'https:' }
+    ;(globalThis as Win).location = { hostname: '192.0.2.20', search: '', protocol: 'https:' }
     const handle = await mount()
     expect(handle.isLoopback).toBe(false)
     expect(handle.settingsTrusted).toBe(true)
   })
 
   it('does not trust a plain-http page on a non-loopback authority', async () => {
-    ;(globalThis as Win).location = { hostname: '10.74.81.84', search: '', protocol: 'http:' }
+    ;(globalThis as Win).location = { hostname: '192.0.2.20', search: '', protocol: 'http:' }
     const handle = await mount()
     expect(handle.isLoopback).toBe(false)
     expect(handle.settingsTrusted).toBe(false)
