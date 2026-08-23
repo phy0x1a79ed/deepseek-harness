@@ -360,8 +360,9 @@ export interface SubagentBranchProps {
  * own or descendant activity), title, relative time, and the row actions menu.
  * A subagent-origin row (`node.subagent`) never drags and carries no
  * Fork/Archive/Rename menu, at any nesting depth. A row that owns a
- * subagent branch (`node.children.length > 0`) additionally renders a
- * twisty when `subagentBranch` is supplied.
+ * subagent branch (`node.children.length > 0`) shows a twisty in its
+ * status slot instead of the status dot when `subagentBranch` is
+ * supplied, so the title stays at the same x as a row without one.
  * @param props.node - derived session node.
  * @param props.currentId - selected session id (row highlight).
  * @param props.now - epoch ms for relative-time formatting.
@@ -452,26 +453,28 @@ export function SessionNodeItem({
           drag.drop(rowHalf(e))
         }}
     >
-      {subagentBranch !== undefined && (
-        <button
-          type="button"
-          className={css.iconButton}
-          aria-expanded={subagentBranch.expanded}
-          aria-label={t(
-            subagentBranch.count === 1 ? 'subagents.toggle.aria.one' : 'subagents.toggle.aria.other',
-            { n: subagentBranch.count },
-          )}
-          onClick={(e) => { e.stopPropagation(); subagentBranch.onToggle() }}
-        >
-          <IconTriangleRightFill14 className={clsx(css.arrow, subagentBranch.expanded && css.arrowOpen)} />
-        </button>
-      )}
-      {/* Pending interaction and own or descendant activity outrank the
-          finished-but-unviewed reminder, which returns after activity stops
-          and is cleared by opening the session. */}
-      {(!flat || showStatus) && (
+      {/* The twisty takes over the leading status slot rather than adding a
+          column in front of it, so a row that owns a subagent branch keeps
+          its title at the same x as a row without one. Pending interaction
+          and own or descendant activity outrank the finished-but-unviewed
+          reminder, which returns after activity stops and is cleared by
+          opening the session. */}
+      {(subagentBranch !== undefined || !flat || showStatus) && (
         <span className={css.slot}>
-          {showStatus && <SessionStatusDots statuses={statuses} />}
+          {subagentBranch !== undefined ? (
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-expanded={subagentBranch.expanded}
+              aria-label={t(
+                subagentBranch.count === 1 ? 'subagents.toggle.aria.one' : 'subagents.toggle.aria.other',
+                { n: subagentBranch.count },
+              )}
+              onClick={(e) => { e.stopPropagation(); subagentBranch.onToggle() }}
+            >
+              <IconTriangleRightFill14 className={clsx(css.arrow, subagentBranch.expanded && css.arrowOpen)} />
+            </button>
+          ) : showStatus && <SessionStatusDots statuses={statuses} />}
         </span>
       )}
       <span className={css.title}>{title}</span>
