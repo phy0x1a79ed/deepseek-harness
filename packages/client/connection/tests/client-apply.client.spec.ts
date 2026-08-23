@@ -10,7 +10,7 @@ import { RpcId } from '../src/client/api.ts'
 import { FixtureApiClient } from '../src/client/fixture.ts'
 import { WebApiClient } from '../src/client/web-api-client.ts'
 
-type Win = { location?: { hostname: string; search: string; origin?: string } }
+type Win = { location?: { hostname: string; search: string; origin?: string; protocol?: string } }
 type WebSocketGlobal = { WebSocket?: typeof WebSocket }
 
 const originalWebSocket = globalThis.WebSocket
@@ -82,6 +82,24 @@ describe('connection client apply', () => {
   it('reports non-loopback page authority through the connection handle', async () => {
     ;(globalThis as Win).location = { hostname: '192.0.2.20', search: '' }
     expect((await mount()).isLoopback).toBe(false)
+  })
+
+  // Fork behaviour, not upstream's: settingsTrusted admits an https: page the
+  // harness cannot have served itself, because reaching one means passing an
+  // authenticating TLS front. isLoopback stays narrow so the native path-open
+  // affordance is not widened with it.
+  it('trusts an https: page for settings while still reporting it as non-loopback', async () => {
+    ;(globalThis as Win).location = { hostname: '10.74.81.84', search: '', protocol: 'https:' }
+    const handle = await mount()
+    expect(handle.isLoopback).toBe(false)
+    expect(handle.settingsTrusted).toBe(true)
+  })
+
+  it('does not trust a plain-http page on a non-loopback authority', async () => {
+    ;(globalThis as Win).location = { hostname: '10.74.81.84', search: '', protocol: 'http:' }
+    const handle = await mount()
+    expect(handle.isLoopback).toBe(false)
+    expect(handle.settingsTrusted).toBe(false)
   })
 
   it('start() hands out one loop, rejects a second consumer, and stop() aborts the streams', async () => {
