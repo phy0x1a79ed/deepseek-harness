@@ -137,6 +137,18 @@ export type WorkspaceBrowserInjected = {
   insertSessionBefore: (workspaceId: WorkspaceId, sessionId: SessionId, beforeSessionId?: SessionId) => Promise<void>
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  /**
+   * Mark whether a spawning row's subagent branch is live-observed (twisty
+   * expanded). Collapsing releases the catalog subscription rather than
+   * leaving it to leak refresh traffic.
+   */
+  observeSubagents: (parentSessionId: SessionId, open: boolean) => void
+  /**
+   * Open a nested or promoted subagent-origin row through its catalog
+   * address (refreshing the parent's catalog first when the address has not
+   * been discovered yet), falling back to an ordinary open on failure.
+   */
+  openSubagentChild: (parentSessionId: SessionId, childSessionId: SessionId) => void
 }
 
 /** Full browser props: shell owner share + viewing store + injected actions + the locale seat. */

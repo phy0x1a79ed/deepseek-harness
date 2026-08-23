@@ -15,7 +15,7 @@ export const UNGROUPED_KEY = ''
 /** Display label for the ungrouped bucket row. */
 export const UNGROUPED_LABEL = 'Ungrouped'
 
-/** One top-level session row in a group or the flat list. */
+/** One session row: a top-level group/flat row, or a subagent row nested under its spawning row. */
 export interface SessionNode {
   id: SessionId
   /** Stored display title; the renderer substitutes the localized New Session label for blank rows. */
@@ -30,6 +30,16 @@ export interface SessionNode {
   /** Finished running while not selected and not yet opened (the green "done" reminder dot). */
   completed: boolean
   updatedAt: number
+  /** Nesting depth under its top-level row: 0 for every top-level row, including a promoted orphan subagent chat. */
+  depth?: number
+  /** Subagent descendants attached directly under this row, nested recursively, newest sibling first. */
+  children?: readonly SessionNode[]
+  /** The session's own origin is a subagent spawn; suppresses drag and the Fork/Archive/Rename row menu regardless of nesting. */
+  subagent?: boolean
+  /** Direct spawning session id; present only when {@link subagent} is true (drives the catalog-address open path). */
+  parentId?: SessionId
+  /** Total subagent descendants nested under this row (not just direct children or running ones); present only when positive. */
+  subagentDescendantCount?: number
 }
 
 /** Session order selected by the Workspace browser. */
@@ -67,6 +77,10 @@ export interface SearchResultNode {
   /** Finished running while not selected and not yet opened (the green "done" reminder dot). */
   completed: boolean
   snippet?: string
+  /** The session's own origin is a subagent spawn (drives the catalog-address open path; absent = false). */
+  subagent?: boolean
+  /** Direct spawning session id; present only when {@link subagent} is true. */
+  parentId?: SessionId
 }
 
 /** Bounded merged search projection plus the refine-query hint bit. */
@@ -110,15 +124,92 @@ function byRecency(a: SessionSummary, b: SessionSummary): number {
 }
 
 /**
- * Ordinary sessions are visible; among blank sessions, only the current one
- * is visible. Subagent children use their parent header catalog; archived
+ * A session is renderable somewhere (top-level or nested) when it is not
+ * archived, and — among blank sessions — only the current one. Archived
  * sessions are visible nowhere, while their accounting slots remain so
- * unarchiving restores position.
+ * unarchiving restores position. This check does not gate origin: a
+ * subagent-origin session still needs a placement decision (nested under its
+ * spawning row, or promoted top-level), handled by {@link resolveSubagentAttachment}.
  */
-function sessionVisible(session: SessionSummary, current: SessionId | undefined, archived: ReadonlySet<SessionId>): boolean {
-  return session.origin !== 'subagent'
-    && !archived.has(session.id)
-    && (!session.blank || session.id === current)
+function sessionRenderable(session: SessionSummary, current: SessionId | undefined, archived: ReadonlySet<SessionId>): boolean {
+  return !archived.has(session.id) && (!session.blank || session.id === current)
+}
+
+/** Attachment outcome for every subagent-origin session in the retained list. */
+interface SubagentAttachment {
+  /** Subagent-origin ids promoted to a top-level row (missing/archived/blank/cyclic ancestor). */
+  promoted: ReadonlySet<SessionId>
+  /** Direct child summaries per owning row, sorted newest-first. */
+  childrenOf: ReadonlyMap<SessionId, readonly SessionSummary[]>
+}
+
+/**
+ * Resolve where every subagent-origin session attaches: nested under the
+ * first visible ancestor reached by walking `parentId` (which itself may be
+ * another subagent-origin row, giving depth > 1), or promoted to a top-level
+ * row when no visible ancestor exists. A `resolving` guard mirrors
+ * {@link indexSubagentDescendants}'s cycle guard: a session rediscovered
+ * mid-walk is promoted rather than looped on forever, and the chat is never
+ * dropped either way.
+ */
+function resolveSubagentAttachment(
+  list: SessionListState,
+  current: SessionId | undefined,
+  archived: ReadonlySet<SessionId>,
+): SubagentAttachment {
+  const parentOf = new Map<SessionId, SessionId>()
+  const promoted = new Set<SessionId>()
+  const resolving = new Set<SessionId>()
+
+  function resolve(id: SessionId): void {
+    if (parentOf.has(id) || promoted.has(id)) return
+    const session = list.byId[id]
+    if (session === undefined || session.origin !== 'subagent') return
+    if (!sessionRenderable(session, current, archived)) return // hidden entirely; neither nested nor promoted
+    if (resolving.has(id)) { promoted.add(id); return }
+    resolving.add(id)
+    const parentId = session.parentId
+    const parent = parentId === undefined ? undefined : list.byId[parentId]
+    if (parent === undefined || !sessionRenderable(parent, current, archived)) {
+      promoted.add(id)
+    } else {
+      if (parent.origin === 'subagent') resolve(parentId as SessionId)
+      // A nested resolve() above may have promoted `id` itself while
+      // breaking a cycle reached through this same walk; a promoted id
+      // never also attaches to a parent.
+      if (!promoted.has(id)) parentOf.set(id, parentId as SessionId)
+    }
+    resolving.delete(id)
+  }
+
+  for (const id of list.ids) resolve(id)
+
+  const childrenOf = new Map<SessionId, SessionSummary[]>()
+  for (const [childId, parentId] of parentOf) {
+    const child = list.byId[childId]
+    if (child === undefined) continue
+    const siblings = childrenOf.get(parentId)
+    if (siblings === undefined) childrenOf.set(parentId, [child])
+    else siblings.push(child)
+  }
+  for (const siblings of childrenOf.values()) siblings.sort(byRecency)
+  return { promoted, childrenOf }
+}
+
+/**
+ * Top-level placement eligibility: an ordinary renderable session, or a
+ * subagent-origin session promoted for lack of a visible ancestor. A nested
+ * subagent-origin session is never top-level — it renders only inside its
+ * owning row's {@link SessionNode.children}.
+ */
+function topLevelVisible(
+  session: SessionSummary,
+  current: SessionId | undefined,
+  archived: ReadonlySet<SessionId>,
+  attachment: SubagentAttachment,
+): boolean {
+  if (session.origin === 'subagent') return attachment.promoted.has(session.id)
+  return sessionRenderable(session, current, archived)
 }
 
 /**
@@ -176,6 +267,7 @@ function groupByWorkspace(
   workspaces: readonly WorkspaceView[],
   archived: ReadonlySet<SessionId>,
   ungroupedOrder: readonly string[] | undefined,
+  attachment: SubagentAttachment,
 ): Group[] {
   const groups: Group[] = []
   const accounted = new Set<SessionId>()
@@ -185,7 +277,7 @@ function groupByWorkspace(
       const summary = list.byId[id]
       if (summary === undefined) continue // account may lead the list pull; the row appears when the summary lands
       accounted.add(id)
-      if (!sessionVisible(summary, list.current, archived)) continue
+      if (!topLevelVisible(summary, list.current, archived, attachment)) continue
       members.push(summary)
     }
     groups.push(buildGroup(
@@ -196,7 +288,7 @@ function groupByWorkspace(
   const stray = list.ids
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
-      s !== undefined && !accounted.has(s.id) && sessionVisible(s, list.current, archived))
+      s !== undefined && !accounted.has(s.id) && topLevelVisible(s, list.current, archived, attachment))
   if (stray.length > 0) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
@@ -214,7 +306,12 @@ function groupByWorkspace(
 function sessionNode(
   s: SessionSummary,
   descendants: ReadonlyMap<SessionId, SubagentDescendantSummary>,
+  depth = 0,
+  childrenOf?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): SessionNode {
+  const childSummaries = childrenOf?.get(s.id) ?? []
+  const children = childSummaries.map(child => sessionNode(child, descendants, depth + 1, childrenOf))
+  const descendantCount = descendants.get(s.id)?.count ?? 0
   return {
     id: s.id,
     title: sessionTitle(s),
@@ -223,6 +320,10 @@ function sessionNode(
     runningSubagentCount: descendants.get(s.id)?.runningCount ?? 0,
     completed: s.completed === true,
     updatedAt: s.updatedAt,
+    depth,
+    children,
+    ...(s.origin === 'subagent' ? { subagent: true, ...(s.parentId === undefined ? {} : { parentId: s.parentId }) } : {}),
+    ...(descendantCount > 0 ? { subagentDescendantCount: descendantCount } : {}),
     ...(s.pendingInteraction === undefined ? {} : { pendingInteraction: s.pendingInteraction }),
   }
 }
@@ -250,12 +351,13 @@ export function deriveGroups(
   const archived = new Set(archivedSessionIds)
   const expandedGroups = new Set(view.expandedGroups)
   const descendants = indexSubagentDescendants(list.byId)
+  const attachment = resolveSubagentAttachment(list, list.current, archived)
   const currentGroup = list.current === undefined
     ? undefined
     : (workspaces.find(w => w.sessionIds.includes(list.current as SessionId))?.workspaceId as string | undefined)
         ?? UNGROUPED_KEY
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(list, workspaces, archived, view.ungroupedOrder, attachment)) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,
@@ -266,7 +368,9 @@ export function deriveGroups(
       sessionCount: g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
-      sessions: expanded ? g.sessions.map(session => sessionNode(session, descendants)) : [],
+      sessions: expanded
+        ? g.sessions.map(session => sessionNode(session, descendants, 0, attachment.childrenOf))
+        : [],
     })
   }
   return groups
@@ -274,9 +378,9 @@ export function deriveGroups(
 
 /**
  * Derive the flat session list ("In one list" mode): every session — fork
- * children included — as a top-level row, strictly newest-first. No grouping,
- * no parent/child adjacency. Content search lives outside this derivation
- * (see {@link deriveSearchResults}).
+ * children and subagent-origin sessions alike — as a top-level row, strictly
+ * newest-first. No grouping, no parent/child adjacency. Content search lives
+ * outside this derivation (see {@link deriveSearchResults}).
  * @param list - sessions list snapshot.
  * @param archivedSessionIds - registry-global archive set.
  * @returns flat rows in render order.
@@ -290,7 +394,7 @@ export function deriveFlat(
   const rows: SessionSummary[] = []
   for (const id of list.ids) {
     const s = list.byId[id]
-    if (s === undefined || !sessionVisible(s, list.current, archived)) continue
+    if (s === undefined || !sessionRenderable(s, list.current, archived)) continue
     rows.push(s)
   }
   rows.sort(byRecency)
@@ -349,7 +453,7 @@ export function deriveSearchResults(
     const summary = list.byId[id]
     // Blank placeholders never match a query (their canonical title displays
     // localized, so matching it would tie search to one language).
-    if (summary === undefined || summary.blank || !sessionVisible(summary, list.current, archived)) continue
+    if (summary === undefined || summary.blank || !sessionRenderable(summary, list.current, archived)) continue
     if (
       sessionTitle(summary).toLowerCase().includes(q)
       || labelOf(summary).toLowerCase().includes(q)
@@ -369,7 +473,7 @@ export function deriveSearchResults(
   for (const summary of local) include(summary)
   for (const item of content.items) {
     const summary = list.byId[item.sessionId]
-    if (summary !== undefined && !summary.blank && sessionVisible(summary, list.current, archived)) include(summary)
+    if (summary !== undefined && !summary.blank && sessionRenderable(summary, list.current, archived)) include(summary)
   }
 
   return {
@@ -386,6 +490,9 @@ export function deriveSearchResults(
           : { pendingInteraction: summary.pendingInteraction }),
         completed: summary.completed === true,
         ...match === undefined ? {} : { snippet: match.snippet },
+        ...(summary.origin === 'subagent'
+          ? { subagent: true, ...(summary.parentId === undefined ? {} : { parentId: summary.parentId }) }
+          : {}),
       }
     }),
     hasMore: content.hasMore || ordered.length > limit,

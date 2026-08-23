@@ -12,13 +12,16 @@ export type PlanChipProps =
   PropsRuntime<'conversation.input.plan'> & InjectFace<PlanChipInjected> & PropsLocale<'plan'>
 
 /**
- * Plan-mode status over the host-computed `plan` projection. The chip renders
- * only while the effective target is plan mode (`pending ? !active : active`
- * — a folded host value, not client optimism) and executes /plan off.
+ * Plan-mode status over the host-computed `plan` projection. While the
+ * effective target is plan mode (`pending ? !active : active` — a folded
+ * host value, not client optimism) the seat renders the warn-state status
+ * chip and executes /plan off; otherwise it renders a neutral entry button
+ * that executes /plan. Both directions share one busy/error cycle since
+ * only one direction is ever mounted at a time.
  */
-export function PlanChip({ useProjection, locked, exitPlanMode, t }: PlanChipProps) {
+export function PlanChip({ useProjection, locked, exitPlanMode, enterPlanMode, t }: PlanChipProps) {
   const plan = useProjection('plan')
-  const [leaving, setLeaving] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const aliveRef = useRef(true)
 
@@ -30,22 +33,41 @@ export function PlanChip({ useProjection, locked, exitPlanMode, t }: PlanChipPro
   }, [])
 
   if (plan === undefined) return null
-  const target = plan.pending ? !plan.active : plan.active
-  if (!target) return null
+  const active = plan.pending ? !plan.active : plan.active
 
-  const off = (): void => {
-    // No leaving/locked guard: both disable the button, so no click arrives.
-    setLeaving(true)
+  const run = (action: () => Promise<string | null>): void => {
+    // No busy/locked guard: both disable the button, so no click arrives.
+    setBusy(true)
     setError(null)
-    void exitPlanMode().then((failure) => {
+    void action().then((failure) => {
       if (!aliveRef.current) return
-      setLeaving(false)
+      setBusy(false)
       setError(failure)
     }, (reason: unknown) => {
       if (!aliveRef.current) return
-      setLeaving(false)
+      setBusy(false)
       setError(reason instanceof Error ? reason.message : String(reason))
     })
+  }
+
+  if (!active) {
+    return (
+      <span className={css.wrap}>
+        <button
+          type="button"
+          className={css.entry}
+          aria-label={t('chip.off.aria')}
+          title={t('chip.off.title')}
+          disabled={locked || busy}
+          onClick={() => { run(enterPlanMode) }}
+        >
+          {/* Design literal, not copy: the entry wordmark stays 'Plan' in every locale. */}
+          Plan
+        </button>
+        {/* Failure copy stays English (error-surface policy: not localized). */}
+        {error !== null && <span className={css.error} role="status" title={error}>failed to enter plan mode</span>}
+      </span>
+    )
   }
 
   return (
@@ -55,8 +77,8 @@ export function PlanChip({ useProjection, locked, exitPlanMode, t }: PlanChipPro
         className={css.chip}
         aria-label={t('chip.on.aria')}
         title={t('chip.on.title')}
-        disabled={locked || leaving}
-        onClick={off}
+        disabled={locked || busy}
+        onClick={() => { run(exitPlanMode) }}
       >
         {/* Design literal, not copy: the chip wordmark stays 'Plan' in every locale. */}
         Plan

@@ -79,6 +79,8 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     insertWorkspaceBefore: vi.fn(async () => {}),
     insertSessionBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspace('created', [])),
+    observeSubagents: vi.fn(),
+    openSubagentChild: vi.fn(),
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
     useHostDescription: selector => selector(undefined),
     renderSlot: ((_name: string, owner: { open: boolean }) => (owner.open ? <div data-testid="directory-flow" /> : null)) as never,
@@ -390,6 +392,48 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('child-s')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /展开|收起/ })).toBeNull()
     expect(screen.getByText('child-s').closest('[role="treeitem"]')?.getAttribute('draggable')).toBe('true')
+  })
+
+  it('nests a subagent child under its spawning row behind a twisty that calls observeSubagents', () => {
+    const parent = summary('parent-s', 2)
+    const child = { ...summary('child-s', 1), parentId: parent.id, origin: 'subagent' as const }
+    const observeSubagents = vi.fn()
+    mount({
+      useSessions: hook(sessionState([parent, child])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['parent-s'])])),
+      observeSubagents,
+    })
+    fireEvent.click(screen.getByText('alpha'))
+    // Collapsed by default: the branch is not rendered until expanded.
+    expect(screen.queryByText('child-s')).toBeNull()
+    const toggle = screen.getByRole('button', { name: /子代理会话/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(observeSubagents).toHaveBeenCalledWith(parent.id, true)
+    expect(screen.getByText('child-s')).toBeTruthy()
+    expect(screen.getByText('child-s').closest('[role="treeitem"]')?.closest('[role="group"]')).toBeTruthy()
+    expect(screen.getByText('child-s').closest('[role="treeitem"]')?.getAttribute('draggable')).toBe('false')
+    fireEvent.click(toggle)
+    expect(observeSubagents).toHaveBeenCalledWith(parent.id, false)
+    expect(screen.queryByText('child-s')).toBeNull()
+  })
+
+  it('opens a nested subagent child through openSubagentChild, not the ordinary open', () => {
+    const parent = summary('parent-s', 2)
+    const child = { ...summary('child-s', 1), parentId: parent.id, origin: 'subagent' as const }
+    const open = vi.fn()
+    const openSubagentChild = vi.fn()
+    mount({
+      useSessions: hook(sessionState([parent, child])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['parent-s'])])),
+      open,
+      openSubagentChild,
+    })
+    fireEvent.click(screen.getByText('alpha'))
+    fireEvent.click(screen.getByRole('button', { name: /子代理会话/ }))
+    fireEvent.click(screen.getByText('child-s'))
+    expect(openSubagentChild).toHaveBeenCalledWith(parent.id, child.id)
+    expect(open).not.toHaveBeenCalledWith(child.id)
   })
 
   it('expands the target group before starting a session from its ＋', () => {

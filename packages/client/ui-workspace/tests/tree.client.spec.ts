@@ -108,7 +108,7 @@ describe('deriveGroups', () => {
     expect(search.items[0]?.completed).toBe(true)
   })
 
-  it('hides subagent-origin sessions without hiding ordinary forks', () => {
+  it('nests subagent-origin sessions under the spawning row and keeps ordinary forks top-level', () => {
     const parent = summary('parent', 1)
     const subagent = {
       ...summary('subagent', 3), parentId: parent.id, origin: 'subagent' as const, running: true,
@@ -130,11 +130,97 @@ describe('deriveGroups', () => {
 
     expect(groups[0]!.sessions.map(node => node.id)).toEqual([parent.id, fork.id])
     expect(groups[0]!.sessionCount).toBe(2)
-    expect(groups[0]!.sessions[0]).toMatchObject({ running: false, runningSubagentCount: 2 })
-    expect(groups[0]!.sessions[1]).toMatchObject({ running: false, runningSubagentCount: 1 })
-    expect(deriveFlat(sessions, noArchive).map(node => [node.id, node.runningSubagentCount])).toEqual([
-      [fork.id, 1], [parent.id, 2],
-    ])
+    const parentNode = groups[0]!.sessions[0]!
+    const forkNode = groups[0]!.sessions[1]!
+    expect(parentNode).toMatchObject({ running: false, runningSubagentCount: 2, depth: 0 })
+    expect(parentNode.subagent).toBeUndefined()
+    expect(forkNode).toMatchObject({ running: false, runningSubagentCount: 1, depth: 0 })
+    expect(forkNode.subagent).toBeUndefined()
+
+    // Subagent lineage nests: parent -> subagent -> grandchild, each one level deeper.
+    expect(parentNode.children?.map(node => node.id)).toEqual([subagent.id])
+    const subagentNode = parentNode.children![0]!
+    expect(subagentNode).toMatchObject({ depth: 1, subagent: true, parentId: parent.id, running: true })
+    expect(subagentNode.children?.map(node => node.id)).toEqual([grandchild.id])
+    expect(subagentNode.children![0]).toMatchObject({ depth: 2, subagent: true, parentId: subagent.id, running: true })
+
+    // An ordinary fork is not a subagent chain: its own subagent child nests under it, not under `subagent`.
+    expect(forkNode.children?.map(node => node.id)).toEqual([forkChild.id])
+    expect(forkNode.children![0]).toMatchObject({ depth: 1, subagent: true, parentId: fork.id })
+  })
+
+  it('promotes an orphan subagent chat to a top-level Ungrouped row', () => {
+    const orphan = { ...summary('orphan', 1), parentId: sid('missing'), origin: 'subagent' as const }
+    const groups = deriveGroups(list(orphan), [], noArchive, view([UNGROUPED_KEY]))
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.key).toBe(UNGROUPED_KEY)
+    expect(groups[0]!.sessions).toEqual([expect.objectContaining({ id: orphan.id, depth: 0, subagent: true, children: [] })])
+  })
+
+  it('promotes a subagent chat whose parent is archived, without losing it', () => {
+    const parent = summary('parent', 1)
+    const child = { ...summary('child', 2), parentId: parent.id, origin: 'subagent' as const }
+    const groups = deriveGroups(
+      list(parent, child), [workspace('first', ['parent'])], archived('parent'), view(['first', UNGROUPED_KEY]),
+    )
+    // The archived real parent still owns an (now-empty) workspace group;
+    // the orphaned subagent chat lands in Ungrouped rather than vanishing.
+    expect(groups.map(g => g.key)).toEqual(['first', UNGROUPED_KEY])
+    expect(groups[0]!.sessions).toEqual([])
+    expect(groups[1]!.sessions.map(node => node.id)).toEqual([child.id])
+    expect(groups[1]!.sessions[0]).toMatchObject({ depth: 0, subagent: true })
+  })
+
+  it('re-roots a subagent chain at the nearest visible row when an intermediate ancestor is archived', () => {
+    const parent = summary('parent', 1)
+    const middle = { ...summary('middle', 2), parentId: parent.id, origin: 'subagent' as const }
+    const leaf = { ...summary('leaf', 3), parentId: middle.id, origin: 'subagent' as const }
+    const groups = deriveGroups(
+      list(parent, middle, leaf), [workspace('first', ['parent'])], archived('parent'), view(['first', UNGROUPED_KEY]),
+    )
+    // `parent` is archived (hidden everywhere); `middle` loses its visible
+    // ancestor and is promoted; `leaf` still nests under `middle`.
+    expect(groups.map(g => g.key)).toEqual(['first', UNGROUPED_KEY])
+    expect(groups[1]!.sessions.map(node => node.id)).toEqual([middle.id])
+    const middleNode = groups[1]!.sessions[0]!
+    expect(middleNode).toMatchObject({ depth: 0, subagent: true })
+    expect(middleNode.children?.map(node => node.id)).toEqual([leaf.id])
+    expect(middleNode.children![0]).toMatchObject({ depth: 1, subagent: true })
+  })
+
+  it('breaks a parentId cycle among subagent sessions instead of looping forever', () => {
+    const a = { ...summary('cycle-a', 1), parentId: sid('cycle-b'), origin: 'subagent' as const }
+    const b = { ...summary('cycle-b', 2), parentId: sid('cycle-a'), origin: 'subagent' as const }
+    const groups = deriveGroups(list(a, b), [], noArchive, view([UNGROUPED_KEY]))
+    // No chat is lost, and no infinite loop: exactly one top-level row owns
+    // the other as its nested child.
+    expect(groups[0]!.sessions).toHaveLength(1)
+    const root = groups[0]!.sessions[0]!
+    expect(root.children).toHaveLength(1)
+    expect([root.id, root.children![0]!.id].sort()).toEqual([a.id, b.id].sort())
+  })
+
+  it('hides a blank subagent child entirely, never promoting or nesting it', () => {
+    const parent = summary('parent', 1)
+    const blankChild = { ...summary('blank-child', 2), parentId: parent.id, origin: 'subagent' as const, blank: true }
+    const groups = deriveGroups(list(parent, blankChild), [workspace('first', ['parent'])], noArchive, view(['first']))
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([parent.id])
+    expect(groups[0]!.sessions[0]!.children).toEqual([])
+  })
+
+  it('preserves fork lineage as ordinary top-level rows unaffected by subagent nesting (regression)', () => {
+    const parent = summary('parent', 1)
+    const subagent = {
+      ...summary('subagent', 3), parentId: parent.id, origin: 'subagent' as const, running: true,
+    }
+    const grandchild = {
+      ...summary('grandchild', 4), parentId: subagent.id, origin: 'subagent' as const, running: true,
+    }
+    const fork = { ...summary('fork', 2), parentId: subagent.id }
+    const forkChild = {
+      ...summary('fork-child', 5), parentId: fork.id, origin: 'subagent' as const, running: true,
+    }
+    const sessions = { ...list(parent, fork, subagent, grandchild, forkChild), current: subagent.id }
     expect(deriveSearchResults(
       sessions, [workspace('first', ['parent', 'fork'])], 'parent', noArchive,
       { items: [], hasMore: false }, 10,
@@ -215,7 +301,7 @@ describe('deriveFlat', () => {
     expect(rows.map(row => row.id)).toEqual([sid('child'), sid('tie-a'), sid('tie-b'), sid('parent')])
   })
 
-  it('hides subagent-origin rows but keeps ordinary forks', () => {
+  it('keeps subagent-origin rows as ordinary top-level rows alongside forks (flat mode never nests)', () => {
     const parent = summary('parent', 1)
     const fork = { ...summary('fork', 2), parentId: parent.id }
     const subagent = { ...summary('subagent', 3), parentId: parent.id, origin: 'subagent' as const }
@@ -223,7 +309,12 @@ describe('deriveFlat', () => {
       { ...list(parent, fork, subagent), current: subagent.id },
       noArchive,
     )
-    expect(rows.map(row => row.id)).toEqual([fork.id, parent.id])
+    expect(rows.map(row => row.id)).toEqual([subagent.id, fork.id, parent.id])
+    const subagentRow = rows.find(row => row.id === subagent.id)!
+    expect(subagentRow.subagent).toBe(true)
+    expect(subagentRow.depth).toBe(0)
+    expect(subagentRow.children).toEqual([])
+    expect(rows.find(row => row.id === fork.id)!.subagent).toBeUndefined()
   })
 
   it('tolerates ids whose summary has not landed yet', () => {

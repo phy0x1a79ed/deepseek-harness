@@ -42,6 +42,39 @@
   color: currentColor;
 }
 
+/* Neutral entry offer for the inactive seat: same pill geometry as the
+   active warn-state chip, secondary-label coloring since this is an offer
+   to enter, not a status. */
+.entry {
+  display: inline-flex;
+  align-items: center;
+  min-width: 34px;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.entry:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.entry:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l3);
+  outline-offset: 2px;
+}
+
+.entry:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .error {
   color: var(--dsw-alias-state-error-primary);
   font-size: 12px;

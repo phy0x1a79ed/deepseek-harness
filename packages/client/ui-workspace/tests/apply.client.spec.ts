@@ -27,10 +27,17 @@ async function bench() {
   const renameSession = vi.fn(async (title: string) => ({ ok: true, value: { title, seq: 1 } }))
   const binding = vi.fn(() => ({ session: { rename: renameSession } }))
   const fork = vi.fn(async () => 'forked' as never)
+  const setSubagentCatalogOpen = vi.fn()
+  const subagentAddress = vi.fn((_id: string) => undefined as { parentSessionId: string; childSessionId: string } | undefined)
+  const refreshSubagents = vi.fn(async () => {})
+  const openSubagent = vi.fn()
   ctx.provide('workspaces', {
     create, startSession, rename, insertSessionBefore,
   } as never)
-  ctx.provide('sessions', { open, clear, search, searchResultLimit: 20, binding, fork } as never)
+  ctx.provide('sessions', {
+    open, clear, search, searchResultLimit: 20, binding, fork,
+    setSubagentCatalogOpen, subagentAddress, refreshSubagents, openSubagent,
+  } as never)
   ctx.provide('connection', {
     hostDescription: { getSnapshot: () => undefined, subscribe: () => () => {} },
   } as never)
@@ -43,6 +50,7 @@ async function bench() {
   return {
     ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, startSession, rename,
     insertSessionBefore, open, clear, search, renameSession, binding, fork,
+    setSubagentCatalogOpen, subagentAddress, refreshSubagents, openSubagent,
   }
 }
 
@@ -115,6 +123,52 @@ describe('ui-workspace apply', () => {
     const picker = (b.slots.entries('conversation.hero.workspace')[0]!.inject as () => WorkspacePickerInjected)()
     await picker.createWorkspace({ path: '/tmp/project' })
     expect(b.create).toHaveBeenCalledWith({ path: '/tmp/project' })
+  })
+
+  it('routes the subagent-nesting callbacks to the sessions service', async () => {
+    const b = await bench()
+    declare(b.slots, 'sidebar.workspaces')
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const browser = (b.slots.entries('sidebar.workspaces')[0]!.inject as () => WorkspaceBrowserInjected)()
+
+    browser.observeSubagents('parent' as never, true)
+    expect(b.setSubagentCatalogOpen).toHaveBeenCalledWith('parent', true)
+    browser.observeSubagents('parent' as never, false)
+    expect(b.setSubagentCatalogOpen).toHaveBeenCalledWith('parent', false)
+
+    // Address already discovered: opens directly without a refresh (subagentAddress
+    // is read twice per resolution — once to test, once to fetch — so both must agree).
+    b.subagentAddress.mockReturnValue({ parentSessionId: 'parent', childSessionId: 'child' })
+    browser.openSubagentChild('parent' as never, 'child' as never)
+    await vi.waitFor(() => {
+      expect(b.openSubagent).toHaveBeenCalledWith({ parentSessionId: 'parent', childSessionId: 'child' })
+    })
+    expect(b.refreshSubagents).not.toHaveBeenCalled()
+
+    // Address not yet discovered: refreshes the parent's catalog first, then opens
+    // once the refresh has populated it.
+    let discovered = false
+    b.subagentAddress.mockImplementation(id => (discovered ? { parentSessionId: 'parent', childSessionId: id } : undefined))
+    b.refreshSubagents.mockImplementationOnce(async () => { discovered = true })
+    browser.openSubagentChild('parent' as never, 'late' as never)
+    await vi.waitFor(() => {
+      expect(b.refreshSubagents).toHaveBeenCalledWith('parent')
+      expect(b.openSubagent).toHaveBeenCalledWith({ parentSessionId: 'parent', childSessionId: 'late' })
+    })
+
+    // Still unresolved after a refresh: falls back to an ordinary open.
+    discovered = false
+    browser.openSubagentChild('parent' as never, 'missing' as never)
+    await vi.waitFor(() => {
+      expect(b.open).toHaveBeenCalledWith('missing')
+    })
+
+    // A throwing catalog refresh also falls back to an ordinary open.
+    b.refreshSubagents.mockRejectedValueOnce(new Error('catalog unavailable'))
+    browser.openSubagentChild('parent' as never, 'unhealthy' as never)
+    await vi.waitFor(() => {
+      expect(b.open).toHaveBeenCalledWith('unhealthy')
+    })
   })
 
   it('declares the two directory-flow holes and reports their occupancy per surface', async () => {

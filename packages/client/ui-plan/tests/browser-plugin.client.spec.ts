@@ -1,9 +1,9 @@
 /**
  * ui-plan browser half on a real SlotRegistry: the plugin occupies the
- * conversation-declared `conversation.input.plan` single seat with the active
- * plan status chip; the injected face executes /plan off and folds admission
- * outcomes into null (admitted) or a user-visible failure line; teardown
- * empties the seat (HMR safety).
+ * conversation-declared `conversation.input.plan` single seat with the plan
+ * chip; the injected face executes /plan (enter) and /plan off (exit) and
+ * folds admission outcomes into null (admitted) or a user-visible failure
+ * line; teardown empties the seat (HMR safety).
  */
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
@@ -84,5 +84,28 @@ describe('ui-plan browser apply', () => {
 
     await fiber.dispose()
     expect(b.slots.entries('conversation.input.plan')).toHaveLength(0)
+  })
+
+  it('executes /plan to enter and folds admission outcomes the same way', async () => {
+    const b = await bench()
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    const entry = b.slots.entries('conversation.input.plan')[0]!
+    const injected = (entry.inject as unknown as (id: SessionId) => PlanChipInjected)(SID)
+
+    await expect(injected.enterPlanMode()).resolves.toBeNull()
+    expect(b.execute).toHaveBeenLastCalledWith(SID, '/plan', [])
+
+    b.execute.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'session-not-found', message: 'gone', details: {} },
+    } as never)
+    await expect(injected.enterPlanMode()).resolves.toBe('gone (session-not-found)')
+
+    // Unmatched admission (plan-mode not composed host-side) is also a failure line.
+    b.execute.mockResolvedValueOnce({ ok: true, value: undefined } as never)
+    await expect(injected.enterPlanMode()).resolves.toBe('unknown command: /plan')
+
+    await fiber.dispose()
   })
 })
