@@ -87,6 +87,29 @@ export interface ConnectionHandle {
   readonly api: IApiClient
   /** Whether the current page authority is loopback; non-browser contexts default to true. */
   readonly isLoopback: boolean
+  /**
+   * Whether this page may drive the host-backed settings store.
+   *
+   * Upstream decides this with `isLoopback` alone, and for the shape upstream
+   * ships that is exactly right: the harness serves plain HTTP on loopback, so
+   * any other hostname means an unauthenticated network path reached it.
+   *
+   * This fork adds the one case upstream has no way to know about. awm fronts
+   * the harness with a TLS listener that authenticates every request against
+   * an edge session before proxying it to loopback, so an `https:` page cannot
+   * have come from the harness itself — it can only have come through that
+   * front, which has already established who is asking.
+   *
+   * Deliberately separate from `isLoopback` rather than a widening of it:
+   * `isLoopback` also gates the native "open this file" affordance, which must
+   * stay off over a network because it would open a file on the *server's*
+   * desktop. The `/api` Host fence in `api-request-trust.ts` is a third,
+   * server-side decision and is untouched.
+   *
+   * Optional because a hand-built handle (every test bench upstream writes)
+   * predates it; consumers fall back to `isLoopback`.
+   */
+  readonly settingsTrusted?: boolean
   /** Generation-scoped Host facts, including the account home and native path-open capability. */
   readonly hostDescription: HostDescriptionSource
   /** Generic logical RPC channels over the same Connection transport. */
@@ -130,6 +153,9 @@ export function apply(ctx: Context): void {
   const handle: ConnectionHandle = {
     api,
     isLoopback: pageLocation === undefined || isLoopbackHostname(pageLocation.hostname),
+    settingsTrusted: pageLocation === undefined
+      || isLoopbackHostname(pageLocation.hostname)
+      || pageLocation.protocol === 'https:',
     hostDescription: {
       getSnapshot: () => description,
       subscribe: (listener) => {
