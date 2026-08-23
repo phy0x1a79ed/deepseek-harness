@@ -19,8 +19,9 @@ import type {
   SessionId, SessionListState, SessionSearchResultItem, WorkspaceId, WorkspaceView,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type { WorkspaceBrowserProps } from './contract/slots.ts'
-import type { SessionNode, SessionOrderBy } from './tree.ts'
+import type { SearchResultNode, SessionNode, SessionOrderBy } from './tree.ts'
 import { deriveFlat, deriveGroups, deriveSearchResults, UNGROUPED_KEY } from './tree.ts'
+import type { RowDragProps } from './rows/Rows.tsx'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './rows/Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY } from './stores.ts'
 import { WorkspacePickFlow } from './WorkspacePicker.tsx'
@@ -52,6 +53,33 @@ function sanitizeSearchQuery(value: string): string {
 /** Immutable membership toggle for the local expand-all array. */
 function toggled(list: readonly string[], key: string): string[] {
   return list.includes(key) ? list.filter(k => k !== key) : [...list, key]
+}
+
+/**
+ * Route an open to the catalog-address path for a subagent-origin row
+ * (nested or promoted top-level alike); an ordinary row opens directly. A
+ * plain `open(id)` on a subagent child resolves no address, so its
+ * composer would render editable instead of {@link SubagentReadOnlyComposer}.
+ */
+function openRowTarget(
+  node: Pick<SessionNode | SearchResultNode, 'id' | 'subagent' | 'parentId'>,
+  open: (id: SessionId) => void,
+  openSubagentChild: (parentSessionId: SessionId, childSessionId: SessionId) => void,
+): void {
+  if (node.subagent === true && node.parentId !== undefined) openSubagentChild(node.parentId, node.id)
+  else open(node.id)
+}
+
+/** First-found ancestor chain (outermost to innermost) leading to `targetId`, or undefined when absent from this tree. */
+function ancestorChain(nodes: readonly SessionNode[], targetId: SessionId): SessionId[] | undefined {
+  for (const node of nodes) {
+    if (node.id === targetId) return []
+    if (node.children !== undefined && node.children.length > 0) {
+      const nested = ancestorChain(node.children, targetId)
+      if (nested !== undefined) return [node.id, ...nested]
+    }
+  }
+  return undefined
 }
 
 /**
@@ -215,7 +243,7 @@ function workspaceGroupHalf(e: { clientY: number; currentTarget: HTMLElement }):
 
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
-  'useSessions' | 'startSession' | 'open' | 'forkSession'
+  'useSessions' | 'startSession' | 'open' | 'forkSession' | 'observeSubagents' | 'openSubagentChild'
   | 'insertWorkspaceBefore' | 'insertSessionBefore' | 't'
 > & {
   /** Host account home for POSIX hover-path abbreviation. */
@@ -245,6 +273,84 @@ type SessionTreeProps = Pick<
   onSessionArchive: (sessionId: SessionNode['id']) => void
   /** Session order behavior: fixed after edits, or additionally promoted by user activity. */
   orderBy: SessionOrderBy
+  /** Persisted subagent-branch twisty state, keyed by the owning (spawning) session id. */
+  sessionExpansion: Readonly<Record<string, boolean>>
+  /** Persist one subagent branch's twisty state. */
+  setSessionExpanded: (sessionId: string, expanded: boolean) => void
+}
+
+/**
+ * One session row plus, when its branch is expanded, its subagent children
+ * recursively nested in a `role="group"` under this `treeitem`. Only the
+ * top-level invocation receives `drag`; every recursive call passes none —
+ * a subagent row never drags regardless (see {@link SessionNodeItem}).
+ */
+function SessionRowTree({
+  node, currentId, now, open, openSubagentChild, onRename, onFork, onArchive, drag,
+  sessionExpansion, setSessionExpanded, observeSubagents, t,
+}: {
+  node: SessionNode
+  currentId: string | undefined
+  now: number
+  open: (id: SessionId) => void
+  openSubagentChild: (parentSessionId: SessionId, childSessionId: SessionId) => void
+  onRename: (id: SessionNode['id'], currentTitle: string) => void
+  onFork: (id: SessionNode['id']) => void
+  onArchive: (id: SessionNode['id']) => void
+  drag?: RowDragProps | undefined
+  sessionExpansion: Readonly<Record<string, boolean>>
+  setSessionExpanded: (sessionId: string, expanded: boolean) => void
+  observeSubagents: (parentSessionId: SessionId, open: boolean) => void
+  t: WorkspaceBrowserProps['t']
+}) {
+  const children = node.children ?? []
+  const hasChildren = children.length > 0
+  const expanded = hasChildren && sessionExpansion[node.id] === true
+  return (
+    <>
+      <SessionNodeItem
+        node={node}
+        currentId={currentId}
+        now={now}
+        onOpen={() => { openRowTarget(node, open, openSubagentChild) }}
+        onRename={onRename}
+        onFork={onFork}
+        onArchive={onArchive}
+        drag={drag}
+        subagentBranch={hasChildren ? {
+          expanded,
+          count: node.subagentDescendantCount ?? children.length,
+          onToggle: () => {
+            const next = !expanded
+            setSessionExpanded(node.id, next)
+            observeSubagents(node.id, next)
+          },
+        } : undefined}
+        t={t}
+      />
+      {hasChildren && expanded && (
+        <div role="group">
+          {children.map(child => (
+            <SessionRowTree
+              key={child.id}
+              node={child}
+              currentId={currentId}
+              now={now}
+              open={open}
+              openSubagentChild={openSubagentChild}
+              onRename={onRename}
+              onFork={onFork}
+              onArchive={onArchive}
+              sessionExpansion={sessionExpansion}
+              setSessionExpanded={setSessionExpanded}
+              observeSubagents={observeSubagents}
+              t={t}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  )
 }
 
 /** The scrolling session tree; unmounting drops the sessions subscription and expand-all state. */
@@ -252,7 +358,7 @@ function SessionTree({
   useSessions, startSession, open, forkSession, workspaces, archivedSessionIds,
   onRenameRequest, onDeleteRequest, onSessionRename, onSessionArchive,
   insertWorkspaceBefore, insertSessionBefore, orderBy,
-  groupExpansion, setGroupExpanded,
+  groupExpansion, setGroupExpanded, sessionExpansion, setSessionExpanded, observeSubagents, openSubagentChild,
   sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, home, t,
 }: SessionTreeProps) {
   const list = useSessions(s => s)
@@ -329,6 +435,21 @@ function SessionTree({
     }),
     [list, orderedWorkspaces, archivedSessionIds, expandedGroups, sessionOrderByAccount],
   )
+  // Auto-expand the subagent branch containing the current selection (the
+  // owning Workspace group is separately forced open above, so its nested
+  // tree is populated by the time this runs); a branch the operator already
+  // collapsed explicitly is left alone.
+  useEffect(() => {
+    if (current === undefined) return
+    for (const group of groups) {
+      const chain = ancestorChain(group.sessions, current)
+      if (chain === undefined) continue
+      for (const ancestorId of chain) {
+        if (!Object.hasOwn(sessionExpansion, ancestorId)) setSessionExpanded(ancestorId, true)
+      }
+      break
+    }
+  }, [current, groups, sessionExpansion, setSessionExpanded])
   const now = Date.now()
   const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (sessionDropCommitted.current) return
@@ -510,16 +631,20 @@ function SessionTree({
                   },
                 }
                 return (
-                  <SessionNodeItem
+                  <SessionRowTree
                     key={node.id}
                     node={node}
                     currentId={current}
                     now={now}
-                    onOpen={open}
+                    open={open}
+                    openSubagentChild={openSubagentChild}
                     onRename={onSessionRename}
                     onFork={forkSession}
                     onArchive={onSessionArchive}
                     drag={dragProps}
+                    sessionExpansion={sessionExpansion}
+                    setSessionExpanded={setSessionExpanded}
+                    observeSubagents={observeSubagents}
                     t={t}
                   />
                 )
@@ -547,12 +672,13 @@ function SessionTree({
 
 /** The flat "In one list" body: every session is one draggable top-level row. */
 function FlatList({
-  useSessions, open, forkSession, onSessionRename, onSessionArchive, archivedSessionIds,
+  useSessions, open, openSubagentChild, forkSession, onSessionRename, onSessionArchive, archivedSessionIds,
   orderBy, sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, t,
 }: Pick<
   SessionTreeProps,
   | 'useSessions'
   | 'open'
+  | 'openSubagentChild'
   | 'forkSession'
   | 'onSessionRename'
   | 'onSessionArchive'
@@ -631,7 +757,7 @@ function FlatList({
               node={node}
               currentId={list.current}
               now={now}
-              onOpen={open}
+              onOpen={() => { openRowTarget(node, open, openSubagentChild) }}
               onRename={onSessionRename}
               onFork={forkSession}
               onArchive={onSessionArchive}
@@ -676,13 +802,14 @@ interface RemoteSearchState {
 function SearchResults({
   useSessions,
   open,
+  openSubagentChild,
   workspaces,
   archivedSessionIds,
   query,
   remote,
   resultLimit,
   t,
-}: Pick<SessionTreeProps, 'useSessions' | 'open' | 't'> & {
+}: Pick<SessionTreeProps, 'useSessions' | 'open' | 'openSubagentChild' | 't'> & {
   workspaces: readonly WorkspaceView[]
   archivedSessionIds: readonly SessionNode['id'][]
   query: string
@@ -709,7 +836,7 @@ function SearchResults({
               key={result.id}
               result={result}
               currentId={list.current}
-              onOpen={open}
+              onOpen={() => { openRowTarget(result, open, openSubagentChild) }}
               t={t}
             />
           ))}
@@ -760,6 +887,8 @@ export function WorkspaceBrowser({
   createWorkspace,
   searchSessions,
   searchResultLimit,
+  observeSubagents,
+  openSubagentChild,
   useDirectoryFlow,
   useHostDescription,
   renderSlot,
@@ -777,6 +906,11 @@ export function WorkspaceBrowser({
   const groupExpansion = useStore(s => s.groupExpansion)
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   const sessionUpdatedAtByAccount = useStore(s => s.sessionUpdatedAtByAccount)
+  const sessionExpansion = useStore(s => s.sessionExpansion)
+  const sessionListIds = useSessions(state => state.ids)
+  useEffect(() => {
+    actions.pruneSessionExpansion(sessionListIds.map(id => id as string))
+  }, [actions.pruneSessionExpansion, sessionListIds])
   const currentBlankSessionId = useSessions((state) => {
     const current = state.current
     return current !== undefined && state.byId[current]?.blank === true ? current : undefined
@@ -1146,6 +1280,7 @@ export function WorkspaceBrowser({
             <SearchResults
               useSessions={useSessions}
               open={open}
+              openSubagentChild={openSubagentChild}
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}
               query={normalizedQuery}
@@ -1157,7 +1292,7 @@ export function WorkspaceBrowser({
           : groupBy === 'flat'
             ? (
               <FlatList
-                useSessions={useSessions} open={open} forkSession={forkSession}
+                useSessions={useSessions} open={open} openSubagentChild={openSubagentChild} forkSession={forkSession}
                 onSessionRename={onSessionRename} onSessionArchive={onSessionArchive}
                 archivedSessionIds={archivedSessionIds}
                 orderBy={orderBy}
@@ -1177,6 +1312,10 @@ export function WorkspaceBrowser({
                 workspaces={workspaces}
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}
+                sessionExpansion={sessionExpansion}
+                setSessionExpanded={actions.setSessionExpanded}
+                observeSubagents={observeSubagents}
+                openSubagentChild={openSubagentChild}
                 sessionOrderByAccount={sessionOrderByAccount}
                 sessionUpdatedAtByAccount={sessionUpdatedAtByAccount}
                 syncSessionOrderAccount={actions.syncSessionOrderAccount}

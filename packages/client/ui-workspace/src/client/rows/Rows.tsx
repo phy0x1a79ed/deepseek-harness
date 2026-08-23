@@ -344,9 +344,24 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
   )
 }
 
+/** Indentation per nesting level under a subagent row's spawning row (matches the group indent step). */
+const SUBAGENT_INDENT_PX = 22
+
+/** Twisty wiring for a row that owns a subagent branch (present only when it has one). */
+export interface SubagentBranchProps {
+  expanded: boolean
+  /** Total nested descendants (not just direct children), shown in the toggle's accessible name. */
+  count: number
+  onToggle: () => void
+}
+
 /**
- * One top-level 34px session row: status dot (pending user interaction outranks
+ * One 34px session row: status dot (pending user interaction outranks
  * own or descendant activity), title, relative time, and the row actions menu.
+ * A subagent-origin row (`node.subagent`) never drags and carries no
+ * Fork/Archive/Rename menu, at any nesting depth. A row that owns a
+ * subagent branch (`node.children.length > 0`) additionally renders a
+ * twisty when `subagentBranch` is supplied.
  * @param props.node - derived session node.
  * @param props.currentId - selected session id (row highlight).
  * @param props.now - epoch ms for relative-time formatting.
@@ -354,12 +369,15 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
  * @param props.onRename - open the session rename dialog (id + current title).
  * @param props.onFork - fork a session at its last completed turn.
  * @param props.onArchive - archive a session by id.
- * @param props.drag - optional draggable-row wiring.
+ * @param props.drag - optional draggable-row wiring; ignored for a subagent-origin row.
+ * @param props.subagentBranch - twisty wiring, present only for a row that owns a subagent branch.
  * @param props.flat - omit the empty status slot in the hierarchy-free flat list.
  * @param props.t - the browser root's locale seat.
  * @returns the session row.
  */
-export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork, onArchive, drag, flat = false, t }: {
+export function SessionNodeItem({
+  node, currentId, now, onOpen, onRename, onFork, onArchive, drag, subagentBranch, flat = false, t,
+}: {
   node: SessionNode
   currentId: string | undefined
   now: number
@@ -370,8 +388,10 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
   onFork: (id: SessionNode['id']) => void
   /** Archive this session (row menu action; commits without a dialog). */
   onArchive: (id: SessionNode['id']) => void
-  /** Present only on draggable rows (workspace-group sessions outside search). */
+  /** Present only on draggable rows (workspace-group sessions outside search); never applied to a subagent-origin row. */
   drag?: RowDragProps | undefined
+  /** Present only when `node.children` is non-empty; renders the expand/collapse twisty. */
+  subagentBranch?: SubagentBranchProps | undefined
   /** The row is rendered without a parent Workspace header. */
   flat?: boolean | undefined
   t: RowTranslate
@@ -383,6 +403,9 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'done' || row.completed
   const [menuOpen, setMenuOpen] = useState(false)
+  const isSubagent = node.subagent === true
+  const draggable = drag !== undefined && !isSubagent
+  const depth = node.depth ?? 0
   // Archive hides the row through the registry-global archive set and never
   // touches the session log, so it is not styled as destructive and needs no
   // confirmation dialog.
@@ -398,21 +421,22 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
         flat && !showStatus && css.flatSessionRowWithoutStatus,
-        drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
+        draggable && drag.marker === 'before' && css.dropBefore, draggable && drag.marker === 'after' && css.dropAfter,
       )}
+      style={depth === 0 ? undefined : { paddingLeft: 8 + depth * SUBAGENT_INDENT_PX }}
       role="treeitem"
       aria-selected={selected}
       onClick={() => { onOpen(node.id) }}
-      draggable={drag !== undefined}
-      onDragStart={drag === undefined
+      draggable={draggable}
+      onDragStart={!draggable
         ? undefined
         : (e) => {
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', node.id)
           drag.start()
         }}
-      onDragEnd={drag?.end}
-      onDragOver={drag === undefined
+      onDragEnd={draggable ? drag.end : undefined}
+      onDragOver={!draggable
         ? undefined
         : (e) => {
           if (!drag.active) return
@@ -420,7 +444,7 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
           e.dataTransfer.dropEffect = 'move'
           drag.hover(rowHalf(e))
         }}
-      onDrop={drag === undefined
+      onDrop={!draggable
         ? undefined
         : (e) => {
           if (!drag.active) return
@@ -428,6 +452,20 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
           drag.drop(rowHalf(e))
         }}
     >
+      {subagentBranch !== undefined && (
+        <button
+          type="button"
+          className={css.iconButton}
+          aria-expanded={subagentBranch.expanded}
+          aria-label={t(
+            subagentBranch.count === 1 ? 'subagents.toggle.aria.one' : 'subagents.toggle.aria.other',
+            { n: subagentBranch.count },
+          )}
+          onClick={(e) => { e.stopPropagation(); subagentBranch.onToggle() }}
+        >
+          <IconTriangleRightFill14 className={clsx(css.arrow, subagentBranch.expanded && css.arrowOpen)} />
+        </button>
+      )}
       {/* Pending interaction and own or descendant activity outrank the
           finished-but-unviewed reminder, which returns after activity stops
           and is cleared by opening the session. */}
@@ -442,7 +480,7 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
           (rename/fork/archive) would all act on content that does not
           exist — both trailing cells stay off until the first prompt. */}
       {!row.blank && <span className={css.time}>{timeLabel(row.updatedAt, now, t)}</span>}
-      {!row.blank && (
+      {!row.blank && !isSubagent && (
         <span className={css.rowActions}>
           <Menu
             open={menuOpen}
@@ -475,7 +513,7 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
     <HoverCard
       anchor={ownRow}
       content={<SessionHoverContent node={node} now={now} t={t} />}
-      disabled={menuOpen || drag?.active === true}
+      disabled={menuOpen || (draggable && drag.active)}
       copyText={row.blank ? undefined : row.title}
       copyLabel={t('copy')}
       copiedLabel={t('hover.copied')}

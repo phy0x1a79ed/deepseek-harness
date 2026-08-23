@@ -102,6 +102,18 @@ export function apply(ctx: ClientContext): void {
       await ctx.workspaces.insertSessionBefore(workspaceId, sessionId, beforeSessionId)
     },
     createWorkspace: input => ctx.workspaces.create(input),
+    observeSubagents: (parentSessionId, open) => { ctx.sessions.setSubagentCatalogOpen(parentSessionId, open) },
+    openSubagentChild: (parentSessionId, childSessionId) => {
+      const resolve = async (): Promise<void> => {
+        if (ctx.sessions.subagentAddress(childSessionId) === undefined) {
+          await ctx.sessions.refreshSubagents(parentSessionId)
+        }
+        const address = ctx.sessions.subagentAddress(childSessionId)
+        if (address === undefined) throw new Error(`unknown subagent child "${childSessionId}"`)
+        ctx.sessions.openSubagent(address)
+      }
+      resolve().catch(() => { ctx.sessions.open(childSessionId) })
+    },
     hooks: { directoryFlow: browserFlowSource, hostDescription },
   })
   const pickerInjected = (): WorkspacePickerInjected => ({

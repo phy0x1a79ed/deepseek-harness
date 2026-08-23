@@ -25,6 +25,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Last observed update timestamps per order account for one-time promotion events. */
   sessionUpdatedAtByAccount: Record<string, Record<string, number>>
+  /** Explicit subagent-branch twisty state keyed by the owning (spawning) session id; default collapsed. */
+  sessionExpansion: Record<string, boolean>
 }
 
 /**
@@ -43,6 +45,10 @@ type WorkspaceViewActions = {
     updatedAt: Record<string, number>,
   ) => void
   setSessionOrder: (draft: WorkspaceViewState, accountKey: string, order: string[]) => void
+  /** Toggle one subagent branch's twisty state (session id keyed; default collapsed). */
+  setSessionExpanded: (draft: WorkspaceViewState, sessionId: string, expanded: boolean) => void
+  /** Drop retained twisty state for session ids no longer in the retained list. */
+  pruneSessionExpansion: (draft: WorkspaceViewState, retainedSessionIds: readonly string[]) => void
 }
 
 /**
@@ -57,8 +63,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       groupExpansion: {},
       sessionOrderByAccount: {},
       sessionUpdatedAtByAccount: {},
+      sessionExpansion: {},
     }),
-    persist: 'dsh.workspace.view.v5',
+    persist: 'dsh.workspace.view.v6',
     actions: {
       setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
       setOrderBy: (d, mode: SessionOrderBy) => { d.orderBy = mode },
@@ -81,6 +88,13 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       },
       setSessionOrder: (d, accountKey: string, order: string[]) => {
         d.sessionOrderByAccount[accountKey] = order
+      },
+      setSessionExpanded: (d, sessionId: string, expanded: boolean) => { d.sessionExpansion[sessionId] = expanded },
+      pruneSessionExpansion: (d, retainedSessionIds: readonly string[]) => {
+        const retained = new Set(retainedSessionIds)
+        d.sessionExpansion = Object.fromEntries(
+          Object.entries(d.sessionExpansion).filter(([key]) => retained.has(key)),
+        )
       },
     },
   })

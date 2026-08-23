@@ -568,4 +568,69 @@ describe('workspace browser rows', () => {
     )
     expect(screen.getByRole('treeitem').className).toMatch(/dropAfter/)
   })
+
+  it('a subagent-origin row never drags and carries no Fork/Archive/Rename menu', () => {
+    const node: SessionNode = {
+      id: sid('child'), title: 'Delegated task', blank: false, running: false,
+      runningSubagentCount: 0, completed: false, updatedAt: 0,
+      subagent: true, parentId: sid('parent'), depth: 1,
+    }
+    const drag = dragProps()
+    render(
+      <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()} drag={drag} t={t} />,
+    )
+    const row = screen.getByRole('treeitem')
+    // A subagent row ignores any drag wiring the caller supplies.
+    expect(row.getAttribute('draggable')).toBe('false')
+    fireEvent.dragStart(row, { dataTransfer })
+    expect(drag.start).not.toHaveBeenCalled()
+    // No row-actions menu at all: no ellipsis button, no rename/fork/archive.
+    expect(screen.queryByRole('button', { name: /的操作/ })).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('an ordinary row stays draggable and keeps its menu (subagent suppression does not leak)', () => {
+    const node: SessionNode = {
+      id: sid('ordinary'), title: 'Ordinary', blank: false, running: false,
+      runningSubagentCount: 0, completed: false, updatedAt: 0,
+    }
+    render(
+      <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()} drag={dragProps()} t={t} />,
+    )
+    const row = screen.getByRole('treeitem')
+    expect(row.getAttribute('draggable')).toBe('true')
+    expect(screen.getByRole('button', { name: '会话“Ordinary”的操作' })).toBeTruthy()
+  })
+
+  it('renders a twisty for a row that owns a subagent branch and toggles without opening the row', () => {
+    const node: SessionNode = {
+      id: sid('owner'), title: 'Delegating', blank: false, running: false,
+      runningSubagentCount: 0, completed: false, updatedAt: 0,
+      children: [{
+        id: sid('child'), title: 'Child', blank: false, running: false,
+        runningSubagentCount: 0, completed: false, updatedAt: 0, subagent: true, parentId: sid('owner'), depth: 1,
+      }],
+      subagentDescendantCount: 3,
+    }
+    const onOpen = vi.fn()
+    const onToggle = vi.fn()
+    render(
+      <SessionNodeItem
+        node={node} currentId={undefined} now={0} onOpen={onOpen}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()}
+        subagentBranch={{ expanded: false, count: 3, onToggle }}
+        t={t}
+      />,
+    )
+    const toggle = screen.getByRole('button', { name: /3.*子代理会话/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(onOpen).not.toHaveBeenCalled()
+    // Clicking the row itself (not the twisty) still opens it.
+    fireEvent.click(screen.getByRole('treeitem'))
+    expect(onOpen).toHaveBeenCalledWith(node.id)
+  })
 })
