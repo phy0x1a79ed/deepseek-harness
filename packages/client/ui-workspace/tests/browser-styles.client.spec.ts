@@ -108,6 +108,21 @@ describe('WorkspaceBrowser.module.css list', () => {
       .toBe('var(--dsw-alias-interactive-bg-hover)')
   })
 
+  it('swaps the branch-owning session row status dot for the disclosure twist on hover', () => {
+    // Status dot leads the slot by default…
+    expect(rowDeclarations('.twistDots')?.get('display')).toBe('inline-flex')
+    expect(rowDeclarations('.twistDots:empty')?.get('display')).toBe('none')
+    // …the twist is clipped (not removed) so it stays focusable…
+    expect(rowDeclarations('.twistButton.twistButtonSwap')?.get('position')).toBe('absolute')
+    expect(rowDeclarations('.twistButton.twistButtonSwap')?.get('clip'))
+      .toBe('rect(0 0 0 0)')
+    // …and row hover, a pinned open menu, or keyboard focus swaps them over.
+    for (const state of ['.sessionRow:hover', '.sessionRow.menuOpen', '.sessionRow:focus-within']) {
+      expect(rowDeclarations(`${state} .twistButton.twistButtonSwap`)?.get('position')).toBe('static')
+      expect(rowDeclarations(`${state} .twistDots:not(:empty)`)?.get('display')).toBe('none')
+    }
+  })
+
   it('pins both rail controls to the shared left anchor during the column slide', () => {
     expect(declarations('.rail .sectionHeader')?.get('justify-content')).toBe('flex-start')
     expect(declarations('.rail .iconButton')?.get('width')).toBe('36px')

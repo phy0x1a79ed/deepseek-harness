@@ -453,27 +453,34 @@ export function SessionNodeItem({
           drag.drop(rowHalf(e))
         }}
     >
-      {/* The twisty takes over the leading status slot rather than adding a
-          column in front of it, so a row that owns a subagent branch keeps
-          its title at the same x as a row without one. Pending interaction
-          and own or descendant activity outrank the finished-but-unviewed
-          reminder, which returns after activity stops and is cleared by
-          opening the session. */}
+      {/* The twisty slot stays reserved so a row that owns a subagent branch
+          keeps its title at the same x as a row without one. The slot shows
+          the status dot by default and swaps in the disclosure twist on row
+          hover (the project-row folder -> chevron pattern), so an owner with
+          an active/running or shown status keeps that on screen until the
+          hover. Pending interaction and own or descendant activity outrank
+          the finished-but-unviewed reminder, which returns after activity
+          stops and is cleared by opening the session. */}
       {(subagentBranch !== undefined || !flat || showStatus) && (
         <span className={css.slot}>
           {subagentBranch !== undefined ? (
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-expanded={subagentBranch.expanded}
-              aria-label={t(
-                subagentBranch.count === 1 ? 'subagents.toggle.aria.one' : 'subagents.toggle.aria.other',
-                { n: subagentBranch.count },
-              )}
-              onClick={(e) => { e.stopPropagation(); subagentBranch.onToggle() }}
-            >
-              <IconTriangleRightFill14 className={clsx(css.arrow, subagentBranch.expanded && css.arrowOpen)} />
-            </button>
+            <>
+              <span className={css.twistDots}>
+                {showStatus && <SessionStatusDots statuses={statuses} />}
+              </span>
+              <button
+                type="button"
+                className={clsx(css.iconButton, css.twistButton, showStatus && css.twistButtonSwap)}
+                aria-expanded={subagentBranch.expanded}
+                aria-label={t(
+                  subagentBranch.count === 1 ? 'subagents.toggle.aria.one' : 'subagents.toggle.aria.other',
+                  { n: subagentBranch.count },
+                )}
+                onClick={(e) => { e.stopPropagation(); subagentBranch.onToggle() }}
+              >
+                <IconTriangleRightFill14 className={clsx(css.arrow, subagentBranch.expanded && css.arrowOpen)} />
+              </button>
+            </>
           ) : showStatus && <SessionStatusDots statuses={statuses} />}
         </span>
       )}
