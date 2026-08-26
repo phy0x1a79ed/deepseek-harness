@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/testing/2026-08-23-unit-test-lanes-fast-group.md
+2026-08-23-unit-test-lanes-fast-group.md: 8826bb5078dea76fefa2355bb2d2a98b6241db30
+2026-08-23-unit-test-lanes-fast-group.zh.md: ae5bfb244b11c206b14bd568fc32a5cc10ace3c0

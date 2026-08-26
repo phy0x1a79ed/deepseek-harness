@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config'
 import { standardDecoratorPlugin, vitestExecArgv } from './vitest.shared.ts'
 import { COVERAGE_EXEMPT_ENV, coverageExemptHeavySuites } from './scripts/coverage-exempt.ts'
 import { COVERAGE_PARTITION_MODE_ENV } from './scripts/coverage-partitions.ts'
+import { processBoundTests, serializedTests, testIncludes } from './scripts/test-lanes.ts'
 
 // Prints exact `path:line:col` records for every uncovered statement, branch
 // path, and function when a file misses the per-file 100% gate — the built-in
@@ -87,13 +88,6 @@ const pwshCoverageExclusions = spawnSync(resolvePwshPath(), ['-NoLogo', '-NoProf
       'packages/shell/pwsh-sandbox/src/**/*.ts',
     ]
 
-const testIncludes = [
-  'packages/*/*/tests/**/*.spec.{ts,tsx}',
-  'apps/*/tests/**/*.spec.ts',
-  'examples/*/tests/**/*.spec.ts',
-  'scripts/**/*.spec.ts',
-]
-
 // The instrumented coverage gate sets this env; the exempt heavy suites then
 // run beside it uninstrumented (membership contract in scripts/coverage-exempt.ts).
 // A set-but-not-'1' value is a misconfiguration, not a silent no-op.
@@ -111,20 +105,6 @@ if (coveragePartitionRaw !== undefined && coveragePartitionRaw !== '' && coverag
 }
 const coveragePartitionMode = coveragePartitionRaw === '1'
 
-// These suites exercise process-global state, process APIs, or timing-sensitive process I/O
-// that worker threads cannot isolate reliably under aggregate gate contention.
-// Keep the narrow exception in forks while the rest of the inventory avoids per-file processes.
-const processBoundTests = [
-  'packages/session/session-persistence-jsonl/tests/jsonl.spec.ts',
-  'packages/subagent/subagent-acp/tests/subagent-acp.spec.ts',
-  'packages/subprocess/subprocess-local/tests/process-exit.spec.ts',
-  'packages/subprocess/subprocess-local/tests/spawn.spec.ts',
-  'packages/context/time-context/tests/time-context.spec.ts',
-  'packages/llm/llm-pi-ai/tests/adapter.spec.ts',
-  'packages/boot/app-boot/tests/app-boot.spec.ts',
-  'packages/workflow/workflow-worker-thread/tests/session.spec.ts',
-]
-
 export default defineConfig({
   plugins: [pathsPlugin(), standardDecoratorPlugin()],
   test: {
@@ -132,13 +112,15 @@ export default defineConfig({
     // .tsx: client component specs (jsdom via per-file @vitest-environment pragma).
     include: testIncludes,
     exclude: windowsUnsupportedTests,
-    // One coverage invocation aggregates both projects. Every suite forks for
-    // Node stability; process-bound suites stay separate for inventory control.
+    // One coverage invocation aggregates all three projects. Every suite
+    // forks for Node stability; process-bound and serialized suites stay
+    // separate for inventory control (lane membership contract in
+    // scripts/test-lanes.ts).
     projects: [
       {
         plugins: [pathsPlugin(), standardDecoratorPlugin()],
         test: {
-          name: 'thread-safe',
+          name: 'unit',
           execArgv: vitestExecArgv,
           // Node 24 has aborted in its CJS lexer (v8::ToLocalChecked Empty
           // MaybeLocal in cjs_lexer::Parse) from worker threads on macOS,
@@ -149,6 +131,7 @@ export default defineConfig({
           exclude: [
             ...windowsUnsupportedTests,
             ...processBoundTests,
+            ...serializedTests,
             ...coverageExemptExcludes,
           ],
         },
@@ -161,6 +144,23 @@ export default defineConfig({
           pool: 'forks',
           setupFiles: ['./scripts/test-invariants.ts'],
           include: processBoundTests,
+          exclude: [
+            ...windowsUnsupportedTests,
+            ...coverageExemptExcludes,
+          ],
+        },
+      },
+      {
+        plugins: [pathsPlugin(), standardDecoratorPlugin()],
+        test: {
+          name: 'serialized',
+          execArgv: vitestExecArgv,
+          pool: 'forks',
+          // Contention-fragile suites (durable stores, child-process reaping)
+          // run one file at a time; other lanes keep their parallelism.
+          fileParallelism: false,
+          setupFiles: ['./scripts/test-invariants.ts'],
+          include: serializedTests,
           exclude: [
             ...windowsUnsupportedTests,
             ...coverageExemptExcludes,
