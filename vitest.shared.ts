@@ -1,5 +1,3 @@
-import ts from 'typescript'
-
 const decoratorSyntax = /^\s*@[A-Za-z_$][\w$]*/m
 
 /**
@@ -16,9 +14,12 @@ export function standardDecoratorPlugin() {
   return {
     name: 'dsh-standard-decorators',
     enforce: 'pre' as const,
-    transform(code: string, id: string) {
+    // TypeScript loads only when a decorated file actually appears, keeping
+    // config evaluation off every lane's boot path.
+    async transform(code: string, id: string) {
       const file = id.split('?', 1)[0]!
       if (!/\.[cm]?tsx?$/.test(file) || !decoratorSyntax.test(code)) return
+      const ts = await import('typescript')
       const result = ts.transpileModule(code, {
         fileName: file,
         compilerOptions: {

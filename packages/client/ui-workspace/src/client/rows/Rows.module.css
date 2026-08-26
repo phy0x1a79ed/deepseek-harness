@@ -126,6 +126,7 @@
 }
 
 .slot {
+  position: relative;
   flex: none;
   width: 16px;
   height: 20px;
@@ -133,6 +134,52 @@
   align-items: center;
   justify-content: center;
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* Twist (disclosure) lead for a row that owns a subagent branch: the status
+   dot walks first and the twist replaces it on row hover — the same swap the
+   project row's folder -> chevron pair does, so an owner that is actively
+   running a subagent keeps that on screen until revealed. A row with nothing
+   live in the slot (no pending/run/done state) shows the twist outright,
+   since there is no dot to swap out. The swapped-out twist is clipped to 1px
+   but stays focusable, so a keyboard user can still disclose a hidden
+   branch. */
+.twistDots {
+  display: inline-flex;
+}
+
+.twistDots:empty {
+  display: none;
+}
+
+.twistButton {
+  display: inline-flex;
+}
+
+.twistButton.twistButtonSwap {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sessionRow:hover .twistButton.twistButtonSwap,
+.sessionRow.menuOpen .twistButton.twistButtonSwap,
+.sessionRow:focus-within .twistButton.twistButtonSwap {
+  position: static;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+.sessionRow:hover .twistDots:not(:empty),
+.sessionRow.menuOpen .twistDots:not(:empty),
+.sessionRow:focus-within .twistDots:not(:empty) {
+  display: none;
 }
 
 .visuallyHidden {

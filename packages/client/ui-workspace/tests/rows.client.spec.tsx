@@ -633,4 +633,43 @@ describe('workspace browser rows', () => {
     fireEvent.click(screen.getByRole('treeitem'))
     expect(onOpen).toHaveBeenCalledWith(node.id)
   })
+
+  it('keeps the status dot on a branch owner until the twist is revealed on row hover', () => {
+    const node: SessionNode = {
+      id: sid('owner'), title: 'Running', blank: false, running: true,
+      runningSubagentCount: 0, completed: false, updatedAt: 0,
+      children: [{
+        id: sid('child'), title: 'Child', blank: false, running: false,
+        runningSubagentCount: 0, completed: false, updatedAt: 0, subagent: true, parentId: sid('owner'), depth: 1,
+      }],
+      subagentDescendantCount: 3,
+    }
+    const onOpen = vi.fn()
+    const onToggle = vi.fn()
+    render(
+      <SessionNodeItem
+        node={node} currentId={undefined} now={0} onOpen={onOpen}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()}
+        subagentBranch={{ expanded: false, count: 3, onToggle }}
+        t={t}
+      />,
+    )
+    const row = screen.getByRole('treeitem')
+    // The running status dot shows first; the twist carries the swap class so
+    // CSS reveals it on hover without moving the title.
+    expect(row.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    const toggle = screen.getByRole('button', { name: /3.*子代理会话/ })
+    expect(toggle.className).toMatch(/twistButtonSwap/)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // The dots wrapper leads the slot (status first, twist swapped in by CSS).
+    expect(row.querySelector('[class*="twistDots"]')).toBeTruthy()
+    // The twist button, not the row, owns disclosure; clicking the row still opens.
+    fireEvent.click(toggle)
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(row)
+    expect(onOpen).toHaveBeenCalledWith(node.id)
+    // The dot keeps its slot (the twist is clipped, not removed from the row).
+    expect(row.querySelector('[class*="twistButtonSwap"]')).toBeTruthy()
+  })
 })

@@ -231,7 +231,7 @@ describe('CI workflow', () => {
     const config = readFileSync(resolve(root, 'vitest.config.ts'), 'utf8')
 
     expect(config).not.toContain("pool: process.platform === 'win32' ? 'threads' : 'forks'")
-    expect(config.match(/pool: 'forks'/g)).toHaveLength(2)
+    expect(config.match(/pool: 'forks'/g)).toHaveLength(3)
   })
 })
 
