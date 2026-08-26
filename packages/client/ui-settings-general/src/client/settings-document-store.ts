@@ -12,6 +12,8 @@ export interface SettingsDocumentState {
   opening: boolean
   /** Last metadata/native-open diagnostic; UI exposes only localized copy. */
   error: string | null
+  /** Host document path, present once a deployment with no desktop revealed it instead of opening. */
+  revealedPath: string | null
 }
 
 function messageOf(error: unknown): string {
@@ -22,7 +24,7 @@ function messageOf(error: unknown): string {
 export class SettingsDocumentStore {
   /** uSES-safe state source shared by the registered header action. */
   readonly store: SnapshotStore<SettingsDocumentState> = createSnapshotStore({
-    status: 'idle', opening: false, error: null,
+    status: 'idle', opening: false, error: null, revealedPath: null,
   })
 
   private following: (() => void) | undefined
@@ -46,13 +48,15 @@ export class SettingsDocumentStore {
     this.store.update((state) => {
       state.status = 'loading'
       state.error = null
+      state.revealedPath = null
     })
     await this.describeFace.ensure()
     this.derive()
   }
 
   /**
-   * Open the loaded document once; concurrent gestures collapse behind the in-flight action.
+   * Open the loaded document once, or reveal its path where the Host reaches no
+   * desktop; concurrent gestures collapse behind the in-flight action.
    * @returns after the native-open request settles, or immediately when unavailable/already opening.
    */
   async open(): Promise<void> {
@@ -61,10 +65,18 @@ export class SettingsDocumentStore {
     this.store.update((state) => {
       state.opening = true
       state.error = null
+      state.revealedPath = null
     })
     try {
       const response = await this.api.settings.openDocument({})
       if (!response.result.ok) throw new Error(response.result.error.message)
+      // Not opening is a success with the path attached, not a refusal: the
+      // Host has no desktop to hand it to, so the reader gets the location.
+      const value = response.result.value
+      if (!value.opened) {
+        const { path } = value
+        this.store.update((state) => { state.revealedPath = path })
+      }
     } catch (error) {
       this.store.update((state) => { state.error = messageOf(error) })
     } finally {
@@ -87,6 +99,7 @@ export class SettingsDocumentStore {
         this.store.update((state) => {
           state.status = 'unavailable'
           state.error = mirrored.error
+          state.revealedPath = null
         })
       }
       return
@@ -95,6 +108,7 @@ export class SettingsDocumentStore {
     this.store.update((state) => {
       state.status = hasDocument ? 'ready' : 'unavailable'
       state.error = null
+      if (!hasDocument) state.revealedPath = null
     })
   }
 }

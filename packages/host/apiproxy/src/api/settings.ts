@@ -69,10 +69,13 @@ export interface SettingsApi {
    * hand it to the platform text-document opener. macOS forces a text editor;
    * Linux and Windows use the desktop file association. The request carries
    * no path, so the browser cannot choose an arbitrary Host filesystem target.
+   * Where the deployment reaches no desktop, the reply carries the resolved
+   * document path for the surface to show as text instead — the document is
+   * materialized either way, so that path always names an existing file.
    */
   openDocument(
     request: RpcRequest<{}>, signal: AbortSignal,
-  ): Promise<RpcResponse<{ opened: true }>>
+  ): Promise<RpcResponse<{ opened: true } | { opened: false; path: string }>>
 
   /**
    * Merge a patch into one namespace's user layer (validate → persist →

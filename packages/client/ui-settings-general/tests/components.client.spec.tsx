@@ -157,4 +157,32 @@ describe('SettingsDocumentAction', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Could not open configuration file')
     expect(screen.getByRole('button', { name: 'Open configuration file' })).toBeTruthy()
   })
+
+  it('shows the Host path, and no alert, where the deployment reaches no desktop', async () => {
+    const controller = derivedDocumentStore({
+      settings: {
+        describe: vi.fn(() => Promise.resolve({
+          rpcId: 'document-action' as never,
+          result: {
+            ok: true as const,
+            value: { writable: true, hasDocument: true, namespaces: [] },
+          },
+        })),
+        openDocument: vi.fn(() => Promise.resolve({
+          rpcId: 'document-revealed' as never,
+          result: { ok: true as const, value: { opened: false as const, path: '/srv/dsh/settings.yaml' } },
+        })),
+      },
+    })
+    render(<SettingsDocumentAction
+      {...kit}
+      t={t}
+      controller={controller}
+      useSnapshot={bindSnapshotSelector(controller.store)}
+    />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open configuration file' }))
+    expect(await screen.findByText('/srv/dsh/settings.yaml')).toBeTruthy()
+    // A revealed path is the answer, not a failure: nothing alerts the reader.
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
