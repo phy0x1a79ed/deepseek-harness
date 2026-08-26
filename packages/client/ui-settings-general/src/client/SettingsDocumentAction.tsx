@@ -22,7 +22,8 @@ export type SettingsDocumentActionProps =
   PropsRuntime<'settings.action'> & PropsLocale<'settings'> & InjectFace<SettingsDocumentActionInjected>
 
 /**
- * Render the open-document action only after Host metadata confirms document availability.
+ * Render the open-document action only after Host metadata confirms document
+ * availability, with the Host path shown where the deployment reaches no desktop.
  * @param props - header owner props, localized copy, and injected document state.
  * @returns the action, or null while unavailable or unresolved.
  */
@@ -37,6 +38,15 @@ export function SettingsDocumentAction({ controller, useSnapshot, t }: SettingsD
 
   return (
     <div className={css.action}>
+      {state.revealedPath === null
+        ? null
+        : (
+          <p className={css.revealedPath}>
+            <span className={css.revealedPathLabel}>{t('openDocument.revealed')}</span>
+            {/* Host text, never a link: this browser may be nowhere near that filesystem. */}
+            <code>{state.revealedPath}</code>
+          </p>
+        )}
       {state.error === null ? null : <span className={css.error} role="alert">{t('openDocument.error')}</span>}
       <Button
         variant="outline"

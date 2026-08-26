@@ -22,6 +22,8 @@ import {
 import { ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/settings-chrome', import.meta.url))
+// Pins the settings document action's no-desktop branch; see the overlay.
+const OVERLAY = fileURLToPath(new URL('./settings-chrome.overlay.yml', import.meta.url))
 const DIALOG_EXPECTED = join(SNAPSHOT_DIR, 'dialog.expected.md')
 const PLUGINS_EXPECTED = join(SNAPSHOT_DIR, 'plugins.expected.md')
 // The English fallback surface: a browser naming no shipped language.
@@ -36,7 +38,7 @@ describe('web e2e: settings modal and General preferences', () => {
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
-    scaffold = await launchWebScaffold({})
+    scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
     browser = await chromium.launch()
     // Chinese browser: the shared page asserts the localized settings surface
     // the client derives from it (the English default has its own spec below).
@@ -127,6 +129,26 @@ describe('web e2e: settings modal and General preferences', () => {
     // Close path 2: the header close button (focus lands there on open).
     await trigger.click()
     await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: '关闭' }).click()
+    await expect.poll(() => page.getByRole('dialog', { name: '设置' }).count(), { timeout: 5_000 }).toBe(0)
+    expect(tripwire.pageErrors).toEqual([])
+  }, 60_000)
+
+  it('reveals the settings document path where the Host reaches no desktop', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-settings-document-reveal'))
+    const trigger = page.getByRole('button', { name: '设置', exact: true })
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: '设置' })
+    await dialog.waitFor({ timeout: 10_000 })
+    // The action offers to open; the pinned headless Host answers with the
+    // location instead, which is the only useful answer a browser elsewhere
+    // on the network can act on.
+    await dialog.getByRole('button', { name: '打开配置文件', exact: true }).click()
+    const revealed = dialog.locator('code', { hasText: 'settings.yaml' })
+    await revealed.waitFor({ timeout: 10_000 })
+    expect(await revealed.textContent()).toBe(join(scaffold.harnessHome, 'settings.yaml'))
+    // A revealed path is the answer, not a failure.
+    expect(await dialog.getByRole('alert').count()).toBe(0)
+    await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('dialog', { name: '设置' }).count(), { timeout: 5_000 }).toBe(0)
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)

@@ -8,8 +8,9 @@
  * GUI. The text-editor intent never consults the browser.
  */
 
+import { accessSync, constants as fsConstants } from 'node:fs'
 import { release as osRelease } from 'node:os'
-import { extname } from 'node:path'
+import { delimiter, extname, join } from 'node:path'
 import { runNativeCommand, type NativeCommandRunner } from '@deepseek-ai/dsh-native-command'
 
 /** Testable command boundary; native implementations never invoke a shell. */
@@ -23,7 +24,16 @@ export interface PathOpenerInternals {
   /** Environment used for WSL markers and the desktop Linux browser convention. */
   env?: NodeJS.ProcessEnv
   run?: PathOpenerRunner
+  /** Resolves a PATH-named executable; the WSL interop probe's seam for tests. */
+  resolves?: (name: string) => boolean
 }
+
+/**
+ * The Windows launcher WSL interop hands paths to. {@link canOpenNativePath}
+ * and {@link openWslPath} MUST name the same executable: the capability answer
+ * is only honest while it probes for the program the open actually spawns.
+ */
+const WSL_LAUNCHER = 'powershell.exe'
 
 /** Documents a browser renders, as opposed to ones an editor merely edits. */
 const BROWSER_DOCUMENTS = new Set(['.html', '.htm', '.xhtml', '.svg'])
@@ -99,7 +109,7 @@ function isWsl(internals: PathOpenerInternals): boolean {
 
 /** Open one Windows-resolvable path through its registered desktop application. */
 async function openWindowsPath(path: string, signal: AbortSignal, run: PathOpenerRunner): Promise<void> {
-  await run('powershell.exe', [
+  await run(WSL_LAUNCHER, [
     '-NoProfile',
     '-Command',
     `Invoke-Item -LiteralPath ${powershellLiteral(path)}`,
@@ -113,6 +123,31 @@ async function openWslPath(path: string, signal: AbortSignal, run: PathOpenerRun
   const windowsPath = translated.stdout.replace(/[\r\n]+$/, '')
   if (windowsPath === '') throw new Error('wslpath returned no Windows path')
   await openWindowsPath(windowsPath, signal, run)
+}
+
+/**
+ * Whether one PATH-named executable exists and is executable here.
+ *
+ * A WSL process only sees the Windows launcher when its PATH carries the
+ * interop directories. A service started outside an interactive shell — under
+ * systemd, say — inherits a minimal PATH without them, so the launcher is
+ * unreachable even though the kernel is WSL and the binfmt registration stands.
+ * @param name - bare executable name, resolved against each PATH entry in order.
+ * @param env - environment supplying PATH.
+ * @returns true when some PATH entry holds an executable file of that name.
+ */
+function resolvesOnPath(name: string, env: NodeJS.ProcessEnv): boolean {
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
+    if (dir === '') continue
+    try {
+      accessSync(join(dir, name), fsConstants.X_OK)
+      return true
+    } catch {
+      // Absent, unreadable, or not executable at this entry: keep looking. Only
+      // exhausting every entry answers the question.
+    }
+  }
+  return false
 }
 
 /** Dispatch one shell-free platform command for the requested open intent. */
@@ -155,12 +190,17 @@ async function openNativePathWithIntent(
 /**
  * Whether {@link openNativePath} plausibly reaches a desktop on this host.
  *
- * macOS and Windows always carry a desktop opener; Linux does when it is WSL
- * (the Windows desktop takes the path) or a display server is announced.
- * A headless or containerised Linux host answers false, which is what lets a
- * surface show a path as text instead of offering a button that would spawn
- * `xdg-open` into nothing.
- * @param internals - platform and environment seam for deterministic tests.
+ * macOS and Windows always carry a desktop opener. Linux does when a display
+ * server is announced, or when it is WSL *and* the Windows launcher resolves —
+ * being a WSL kernel is not enough, because a process whose PATH omits the
+ * interop directories cannot spawn that launcher. A headless or containerised
+ * Linux host answers false, which is what lets a surface show a path as text
+ * instead of offering a button that would spawn into nothing.
+ *
+ * A PATH hit is the closest honest answer available synchronously. Interop can
+ * still refuse at spawn time (a disabled binfmt registration), so a caller must
+ * keep handling an open that fails despite a true answer here.
+ * @param internals - platform, environment, and executable-resolution seam for deterministic tests.
  * @returns true when handing a path to the native opener can work at all.
  */
 export function canOpenNativePath(internals: PathOpenerInternals = {}): boolean {
@@ -168,7 +208,10 @@ export function canOpenNativePath(internals: PathOpenerInternals = {}): boolean 
   if (platform === 'darwin' || platform === 'win32') return true
   if (platform !== 'linux') return false
   const env = internals.env ?? process.env
-  return isWsl(internals) || present(env.DISPLAY) || present(env.WAYLAND_DISPLAY)
+  if (present(env.DISPLAY) || present(env.WAYLAND_DISPLAY)) return true
+  if (!isWsl(internals)) return false
+  const resolves = internals.resolves ?? (name => resolvesOnPath(name, env))
+  return resolves(WSL_LAUNCHER)
 }
 
 /**

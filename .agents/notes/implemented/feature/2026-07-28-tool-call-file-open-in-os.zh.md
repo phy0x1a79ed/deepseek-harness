@@ -27,5 +27,5 @@ Status: implemented
 
 ## 风险
 
-- 没有 `xdg-open` 的桌面 Linux 宿主，以及 Windows 互操作（`wslpath` 加 `powershell.exe`）不可用的 WSL 宿主，会使 RPC 失败；聊天视图展示该 Host 错误并提供重试。
+- 没有 `xdg-open` 的桌面 Linux 宿主会使 RPC 失败；聊天视图展示该 Host 错误并提供重试。Windows 互操作不可达的 WSL 宿主则直接报告没有打开器，因此先询问能力的界面会改为展示路径（[无桌面时展示文档路径](../bug-fix/2026-08-25-headless-settings-document-reveal.zh.md)）。
 - 没有会话 cwd 时相对路径会原样转发，可能在宿主侧失败。

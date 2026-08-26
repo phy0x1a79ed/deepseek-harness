@@ -317,6 +317,28 @@ describe('settings domain', () => {
     expect(opened).toEqual(['/tmp/custom-settings.yaml'])
   })
 
+  it('reveals the prepared document path where the deployment reaches no desktop', async () => {
+    const ctx = await harness({ settings: {
+      documentPath: '/tmp/described-settings.yaml',
+      preparedPath: '/tmp/custom-settings.yaml',
+    } })
+    const opened: string[] = []
+    const api = createApiProxy(ctx, {
+      ...DEFAULTS,
+      canOpenPath: () => false,
+      openTextFile: (path) => {
+        opened.push(path)
+        return Promise.resolve()
+      },
+    })
+
+    // A success carrying the path, not a refusal: the surface shows it as text.
+    expect(expectOk(await api.settings.openDocument(request({}), new AbortController().signal)))
+      .toEqual({ opened: false, path: '/tmp/custom-settings.yaml' })
+    // Preparation still ran, so the revealed path names a file that exists.
+    expect(opened).toEqual([])
+  })
+
   it('refuses to open settings when the provider has no local document', async () => {
     const ctx = await harness()
     const api = createApiProxy(ctx, DEFAULTS)

@@ -7,6 +7,7 @@ export const zh = {
   'close': '关闭',
   'openDocument': '打开配置文件',
   'openDocument.error': '无法打开配置文件',
+  'openDocument.revealed': '配置文件：',
   'general.nav': '通用设置',
 } satisfies Record<string, string>
 
@@ -20,5 +21,6 @@ export const en = {
   'close': 'Close',
   'openDocument': 'Open configuration file',
   'openDocument.error': 'Could not open configuration file',
+  'openDocument.revealed': 'Configuration file:',
   'general.nav': 'General',
 } satisfies Record<SettingsKey, string>

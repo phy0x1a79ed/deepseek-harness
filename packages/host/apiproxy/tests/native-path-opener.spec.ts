@@ -14,7 +14,9 @@ const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn<ExecFileMock>()
 
 vi.mock('node:child_process', () => ({ execFile: execFileMock }))
 
-import { release as osRelease } from 'node:os'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { release as osRelease, tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { canOpenNativePath, openNativePath, openNativeTextFile, type PathOpenerRunner } from '../src/native-path-opener.ts'
 
@@ -294,28 +296,61 @@ describe('canOpenNativePath', () => {
     expect(canOpenNativePath({ platform: 'win32', env: {} })).toBe(true)
   })
 
-  it('requires a display server or WSL interop on linux', () => {
+  it('requires a display server on desktop linux', () => {
     const linux = { platform: 'linux' as const, osRelease: '6.8.0-generic' }
     // Headless is the case the capability exists for: `xdg-open` would spawn
     // into nothing, so a surface should show the path as text instead.
     expect(canOpenNativePath({ ...linux, env: {} })).toBe(false)
     expect(canOpenNativePath({ ...linux, env: { DISPLAY: ':0' } })).toBe(true)
     expect(canOpenNativePath({ ...linux, env: { WAYLAND_DISPLAY: 'wayland-0' } })).toBe(true)
+  })
+
+  it.each([
+    ['distribution marker', { WSL_DISTRO_NAME: 'Ubuntu' }, '6.8.0-generic'],
+    ['interop marker', { WSL_INTEROP: '/run/WSL/123_interop' }, '6.8.0-generic'],
+    ['kernel release', {}, '5.15.153.1-microsoft-standard-WSL2'],
+  ])('answers for WSL by whether the launcher resolves, from the %s', (_label, env, osRelease) => {
+    const wsl = { platform: 'linux' as const, osRelease, env }
+    const asked: string[] = []
+    expect(canOpenNativePath({ ...wsl, resolves: (name) => { asked.push(name); return true } })).toBe(true)
+    // The probe must name the executable openWslPath spawns, not a stand-in.
+    expect(asked).toEqual(['powershell.exe'])
+    expect(canOpenNativePath({ ...wsl, resolves: () => false })).toBe(false)
+  })
+
+  it('answers yes for a WSL host that also announces a display server', () => {
+    // The display check settles it before interop is consulted: a WSL host
+    // running a Linux GUI opens through xdg-open and needs no launcher.
     expect(canOpenNativePath({
-      platform: 'linux', osRelease: '5.15.153.1-microsoft-standard-WSL2', env: {},
+      platform: 'linux',
+      osRelease: '5.15.153.1-microsoft-standard-WSL2',
+      env: { DISPLAY: ':0' },
+      resolves: () => false,
     })).toBe(true)
+  })
+
+  it('resolves the launcher across PATH entries when no override is supplied', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-wsl-launcher-'))
+    const launcher = join(dir, 'powershell.exe')
+    const wsl = {
+      platform: 'linux' as const,
+      osRelease: '5.15.153.1-microsoft-standard-WSL2',
+    }
+    try {
+      // An entry that does not hold the launcher must not end the search, and
+      // a non-executable file of the right name must not satisfy it either.
+      expect(canOpenNativePath({ ...wsl, env: { PATH: `${tmpdir()}${delimiter}${dir}` } })).toBe(false)
+      writeFileSync(launcher, '', { mode: 0o644 })
+      expect(canOpenNativePath({ ...wsl, env: { PATH: `${tmpdir()}${delimiter}${dir}` } })).toBe(false)
+      chmodSync(launcher, 0o755)
+      expect(canOpenNativePath({ ...wsl, env: { PATH: `${tmpdir()}${delimiter}${dir}` } })).toBe(true)
+      expect(canOpenNativePath({ ...wsl, env: { PATH: '' } })).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('answers no on a platform the opener does not support', () => {
     expect(canOpenNativePath({ platform: 'freebsd', env: {} })).toBe(false)
-  })
-
-  it('samples the ambient environment when no override is supplied', () => {
-    const env = process.env
-    const marked = (value: string | undefined): boolean => value !== undefined && value !== ''
-    const expected = marked(env.WSL_DISTRO_NAME) || marked(env.WSL_INTEROP)
-      || marked(env.DISPLAY) || marked(env.WAYLAND_DISPLAY)
-
-    expect(canOpenNativePath({ platform: 'linux', osRelease: '6.8.0-generic' })).toBe(expected)
   })
 })
