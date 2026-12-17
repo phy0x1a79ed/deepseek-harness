@@ -22,6 +22,7 @@ import {
   appendHookInvoked,
   appendHookResult,
   createDetachedRuns,
+  createStartGate,
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_STDERR_SUMMARY_MAX_CHARS,
   matchesMatcher,
@@ -200,24 +201,25 @@ export function apply(ctx: Context, config: Config): void {
     return [ours, ...theirs ?? []]
   }
 
-  // SessionStart injects context when its detached hook resolves; a slow hook
-  // may miss the first request.
-  // TODO(session-start-gating): add a startup gate before promising first-turn delivery.
+  // SessionStart runs detached, but the agent's first pre-step waits for it and carries its
+  // context into the first request.
+  const startGate = createStartGate<Agent, UserMessage>()
   ctx.on('agent/session-start', ({ agent, source }) => {
-    detached.track(runPoint('SessionStart', source, sessionStartPayload(ctx, agent, source), { agent, signal: detached.signal })
-      .then((merged) => {
-        const context = contextFrom(merged)
-        if (context) agent.inject(context)
-      })
+    const run = runPoint('SessionStart', source, sessionStartPayload(ctx, agent, source), { agent, signal: detached.signal })
+      .then(contextFrom)
       .catch((error: unknown) => {
         ctx.logger.warn(`hooks-claude-code: SessionStart hook failed: ${String(error)}`)
-      }))
+        return undefined
+      })
+    startGate.begin(agent, run)
+    detached.track(run)
   })
 
   // --- UserPromptSubmit → PreStepDecision. The prompt text is the payload; no
   // matcher subject (CC ignores matchers for this event). ---
   ctx.on('agent/pre-step', async ({ agent, messages, turn, signal }, next): Promise<PreStepDecision> => {
     if (messages.length === 0) return next()
+    await startGate.settled(agent)
     const content = messages.flatMap(message => message.content)
     const merged = await runPoint('UserPromptSubmit', '', promptPayload(ctx, agent, content), { agent, turn, signal })
     if (merged.decision === 'deny') {
@@ -226,12 +228,10 @@ export function apply(ctx: Context, config: Config): void {
     // Delegate so later listeners may still rewrite or reject, then prepend our
     // context only to a downstream enter decision.
     const downstream = await next()
+    if (downstream.kind !== 'enter') return downstream
     const ours = contextFrom(merged)
-    if (!ours || downstream.kind !== 'enter') return downstream
-    return {
-      kind: 'enter',
-      messages: [...downstream.messages, ours],
-    }
+    const added = [...startGate.take(agent), ...ours ? [ours] : []]
+    return added.length === 0 ? downstream : { kind: 'enter', messages: [...downstream.messages, ...added] }
   })
 
   // --- PreToolUse → PreToolDecision. Matcher subject is the tool name. ---

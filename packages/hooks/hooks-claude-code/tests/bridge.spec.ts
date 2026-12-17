@@ -250,11 +250,11 @@ describe('hooks-claude-code bridge — PostToolUse', () => {
 })
 
 describe('hooks-claude-code bridge — SessionStart', () => {
-  it('a SessionStart hook injects additionalContext the first request sees', async () => {
+  it('a SessionStart hook finishes before the first request, which carries its additionalContext', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
     dirs.push(dir)
     const s = join(dir, 'start.sh')
-    writeFileSync(s, '#!/usr/bin/env bash\necho \'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"project uses tabs"}}\'\n')
+    writeFileSync(s, '#!/usr/bin/env bash\nsleep 0.4\necho \'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"project uses tabs"}}\'\n')
     chmodSync(s, 0o755)
     // matcher 'startup' selects the startup source.
     writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: s }] }] } }))
@@ -262,11 +262,7 @@ describe('hooks-claude-code bridge — SessionStart', () => {
     const adapter = new MockAdapter([textResponse('ok')])
     const ctx = await harness(dir, adapter)
     const agent = ctx.agentLoop.create(SessionId('a1'), { provider: 'mock', model: 'mock' })
-    // session-start fires async (detached .then → agent.inject); injection now
-    // enters the next-step inbox directly and becomes a user/message only after
-    // step entry, so synchronize on the pending inbox item before sending.
-    await waitFor(() => agent.inbox.nextStep.some(message =>
-      message.content.some(block => block.type === 'text' && block.text.includes('project uses tabs'))))
+    // The hook is slow and runs detached; the first request still waits for it.
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, agent)
 

@@ -25,6 +25,7 @@ import {
   appendHookInvoked,
   appendHookResult,
   createDetachedRuns,
+  createStartGate,
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_STDERR_SUMMARY_MAX_CHARS,
   matchesMatcher,
@@ -182,22 +183,25 @@ export function apply(ctx: Context, config: Config): void {
     return [ours, ...theirs ?? []]
   }
 
-  // SessionStart injects plain stdout when its detached hook resolves; a slow
-  // hook may miss the first request.
-  // TODO(session-start-gating): add a startup gate before promising first-turn delivery.
+  // SessionStart injects plain stdout. It runs detached, but the agent's first pre-step waits for
+  // it and carries its context into the first request.
+  const startGate = createStartGate<Agent, UserMessage>()
   ctx.on('agent/session-start', ({ agent, source }) => {
-    detached.track(runPoint('SessionStart', source, { ...base(ctx, agent, 'SessionStart', model), source }, { agent, plainStdoutAsContext: true, signal: detached.signal })
-      .then((merged) => {
-        const context = contextFrom(merged)
-        if (context) agent.inject(context)
+    const run = runPoint('SessionStart', source, { ...base(ctx, agent, 'SessionStart', model), source }, { agent, plainStdoutAsContext: true, signal: detached.signal })
+      .then(contextFrom)
+      .catch((error: unknown) => {
+        ctx.logger.warn(`hooks-codex: SessionStart hook failed: ${String(error)}`)
+        return undefined
       })
-      .catch((error: unknown) => { ctx.logger.warn(`hooks-codex: SessionStart hook failed: ${String(error)}`) }))
+    startGate.begin(agent, run)
+    detached.track(run)
     /* jscpd:ignore-end */
   })
 
   // UserPromptSubmit → PreStepDecision. Codex supports reject, not rewrite or ask.
   ctx.on('agent/pre-step', async ({ agent, messages, turn, signal }, next): Promise<PreStepDecision> => {
     if (messages.length === 0) return next()
+    await startGate.settled(agent)
     const payload = {
       ...base(ctx, agent, 'UserPromptSubmit', model),
       turn_id: String(turn),
@@ -213,12 +217,10 @@ export function apply(ctx: Context, config: Config): void {
     // Context alone is not a veto: DELEGATE so a later pre-step listener can
     // still reject/rewrite, then fold our context onto its decision.
     const downstream = await next()
+    if (downstream.kind !== 'enter') return downstream
     const ours = contextFrom(merged)
-    if (!ours || downstream.kind !== 'enter') return downstream
-    return {
-      kind: 'enter',
-      messages: [...downstream.messages, ours],
-    }
+    const added = [...startGate.take(agent), ...ours ? [ours] : []]
+    return added.length === 0 ? downstream : { kind: 'enter', messages: [...downstream.messages, ...added] }
   })
 
   // PreToolUse → PreToolDecision. Codex blocks only (no allow/ask honored).
