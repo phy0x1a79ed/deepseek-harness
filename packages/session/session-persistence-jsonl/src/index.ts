@@ -9,7 +9,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { readdirSync } from 'node:fs'
-import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readFile, readdir, realpath, link, rm, rmdir, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -175,6 +175,10 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
 
   create(meta: SessionHeader): Promise<void> {
     return this.coordinator.create(meta)
+  }
+
+  override relocate(id: SessionId, cwd: string): Promise<SessionHeader> {
+    return this.coordinator.relocate(id, cwd)
   }
 
   append(id: SessionId, events: readonly SessionEvent[]): Promise<void> {
@@ -510,13 +514,60 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
 
   // --- materialization / append / repair (file mechanics) ---
 
+  /**
+   * Put a stored session's log under another project folder: a new header
+   * frame in front of the event bytes, which are copied as they are. The old
+   * log goes only after the new one is durable, so a crash leaves the session
+   * under one folder or the other, never neither.
+   */
+  async relocateStored(id: SessionId, cwd: string): Promise<SessionHeader> {
+    await this.ensureRootEncoding()
+    const from = await this.findLog(id)
+    if (from === undefined) throw new Error(`session "${id}" not found`)
+    const { buffer } = await this.readStableFile(from)
+    let header: string
+    let events: Buffer
+    if (this.compression === 'zstd') {
+      const frame = scanZstdFrames(buffer, 1).frames[0]
+      if (frame === undefined) throw new Error(`corrupt Zstandard session log "${from}": no header frame`)
+      const plaintext = await decompressZstdFrame(buffer.subarray(frame.start, frame.end))
+      assertZstdHeaderFrame(plaintext)
+      header = plaintext.subarray(0, -1).toString('utf8')
+      events = buffer.subarray(frame.end)
+    } else {
+      const end = buffer.indexOf(0x0A)
+      header = buffer.subarray(0, end).toString('utf8')
+      events = buffer.subarray(end + 1)
+    }
+    const stored = parseHeaderMeta(header)
+    if (stored === undefined || stored.id !== id) throw new Error(`corrupt session log "${from}": header does not name "${id}"`)
+    const meta: SessionHeader = { ...stored, cwd }
+    const to = logPath(this.root, cwd, id, this.compression)
+    if (to === from) return meta
+    const line = JSON.stringify(toHeaderLine(meta)) + '\n'
+    await this.publish(meta, this.compression === 'zstd'
+      ? Buffer.concat([await compressZstdFrame(line), events])
+      : Buffer.concat([Buffer.from(line), events]))
+    await rm(from)
+    try {
+      await rmdir(dirname(from))
+    } catch {
+      // The old folder still holds another session-local artifact, which stays with it.
+    }
+    return meta
+  }
+
   /** Atomically write the header line + first batch (temp-write, fsync, publish). */
   private async materialize(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
+    await this.publish(meta, await this.encodeMaterialization(meta, events))
+  }
+
+  /** Publish a complete log for `meta` at its path, refusing to replace one. */
+  private async publish(meta: SessionHeader, content: Buffer | string): Promise<void> {
     const project = projectDir(this.root, meta.cwd)
     const dir = sessionDir(this.root, meta.cwd, meta.id)
     const finalPath = logPath(this.root, meta.cwd, meta.id, this.compression)
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
-    const content = await this.encodeMaterialization(meta, events)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
       await this.materializeWin32(project, dir, finalPath, meta.id, content)

@@ -124,6 +124,18 @@ export abstract class SessionPersistence extends Service {
   }
 
   /**
+   * Move a stored session to another project folder: its stored header takes
+   * `cwd` and its event log stays as it was. No Session may be live on the id.
+   * @param _id - the persisted session to move.
+   * @param _cwd - the new project directory.
+   * @returns the header as stored after the move.
+   * @throws when the session is live, absent, or this backend cannot move one.
+   */
+  relocate(_id: SessionId, _cwd: string): Promise<SessionHeader> {
+    return Promise.reject(new Error('this session persistence backend cannot move a session'))
+  }
+
+  /**
    * Register a new session's metadata. A backend MAY defer the physical write
    * until the first {@link append} (lazy materialization), in which case a
    * created-but-never-appended session is absent from {@link list}

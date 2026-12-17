@@ -199,6 +199,17 @@ export interface PersistenceBackend<TornMarker = unknown> {
   list(signal?: AbortSignal): Promise<SessionHeader[]>
 
   /**
+   * Optional: rewrite one stored session's header to name `cwd` and put the
+   * log where that header says, leaving every event as it was. Called with no
+   * live Session on the id. A backend whose storage is not keyed by cwd needs
+   * only the header rewrite.
+   * @param id - persisted session id to move.
+   * @param cwd - the new project directory.
+   * @returns the header as stored after the move.
+   */
+  relocateStored?(id: SessionId, cwd: string): Promise<SessionHeader>
+
+  /**
    * Optional side-effect-free artifact locator, used to point refusal
    * diagnostics ({@link SessionFormatUnsupportedError}) at the raw log.
    * Backends without one artifact per session omit it or return `undefined`.
@@ -707,6 +718,26 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     state.materialized = true
     state.cursor += events.length
     this.preparations.invalidate(id)
+  }
+
+  /**
+   * Move a stored session to another project folder. Cached preparations and
+   * bookkeeping for the id are dropped, so the next resume reads the moved log.
+   * @param id - persisted session to move.
+   * @param cwd - the new project directory.
+   * @returns the header as stored after the move.
+   */
+  async relocate(id: SessionId, cwd: string): Promise<SessionHeader> {
+    const relocateStored = this.backend.relocateStored?.bind(this.backend)
+    if (relocateStored === undefined) throw new Error(`${this.backend.name} cannot move a session`)
+    await this.waitForRetirement(id)
+    if (this.ctx.sessions.get(id) !== undefined) throw new Error(`cannot move session "${id}" while it is live`)
+    return this.serialize(id, async () => {
+      const meta = await relocateStored(id, cwd)
+      this.states.delete(id)
+      this.preparations.invalidate(id)
+      return meta
+    })
   }
 
   /**

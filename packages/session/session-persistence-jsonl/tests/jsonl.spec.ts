@@ -780,6 +780,29 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   })
 })
 
+describe.each(['none', 'zstd'] as const)('JsonlSessionPersistence: moving a stored session (%s)', (compression) => {
+  it('gives the stored log a new folder and keeps every event', async () => {
+    const dir = await freshRoot()
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root: dir, compression })
+    const m = meta('mover', '/work/a')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    const before = await ctx.sessionPersistence.load(m.id)
+
+    const moved = await ctx.sessionPersistence.relocate(m.id, '/work/b')
+    expect(moved).toEqual({ ...before.meta, cwd: '/work/b' })
+    const after = await ctx.sessionPersistence.load(m.id)
+    expect(after.meta.cwd).toBe('/work/b')
+    expect(after.events).toEqual(before.events)
+    expect((await ctx.sessionPersistence.list()).map(h => [h.id, h.cwd])).toEqual([[m.id, '/work/b']])
+    await expect(stat(logPath(dir, '/work/a', m.id, compression))).rejects.toThrow()
+    await expect(stat(sessionDir(dir, '/work/a', m.id))).rejects.toThrow()
+    await ctx.fiber.dispose()
+  })
+})
+
 describe('JsonlSessionPersistence: write path (session/event → flush)', () => {
   it('concurrent sessions do not cross buffers', async () => {
     root = await freshRoot()
