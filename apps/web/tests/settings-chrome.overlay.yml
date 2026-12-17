@@ -1,0 +1,8 @@
+# The lane drives the settings document action. A real desktop open would pop
+# an editor on the machine running the tests, and the capability is
+# platform-detected (macOS yes, headless Linux CI no), so the gateway is pinned
+# headless: `openDocument` answers the document path as text on every host,
+# which is the branch a golden can hold.
+- id: api-gateway
+  config:
+    nativeOpen: false

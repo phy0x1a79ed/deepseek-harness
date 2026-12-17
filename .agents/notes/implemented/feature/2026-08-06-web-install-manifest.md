@@ -10,7 +10,7 @@ The Web build has a document title and favicon but no manifest from which a brow
 
 ## Decision
 
-The Web entry links `/manifest.webmanifest`, which Vite copies from `apps/web/public/` into the production build. The manifest names the product `DeepSeek Harness`, gives installed chrome the compact name `DSH`, and fixes `id`, `start_url`, and `scope` at `/`. It requests `display: "fullscreen"` so supporting browsers can give the installed editor-like surface the available display area while leaving ordinary tabs unchanged; browsers may apply user overrides or fall back to another display mode. Its icon entry reuses `/favicon.svg` as an SVG of size `any` and purpose `any`.
+The Web entry links `/manifest.webmanifest` with `crossorigin="use-credentials"`, and Vite copies the file from `apps/web/public/` into the production build. The attribute is load-bearing: the manifest fetch's credentials mode is `omit` unless the link asks otherwise, so a deployment that authenticates the harness — an awm edge session, any reverse proxy with a login — rejects that one request while every other asset succeeds, because Vite stamps `crossorigin` on the scripts and stylesheets it emits and browsers send credentials with icon requests anyway. The manifest is same-origin, so the credentialed fetch needs no `Access-Control-*` response header. The manifest names the product `DeepSeek Harness`, gives installed chrome the compact name `DSH`, and fixes `id`, `start_url`, and `scope` at `/`. It requests `display: "fullscreen"` so supporting browsers can give the installed editor-like surface the available display area while leaving ordinary tabs unchanged; browsers may apply user overrides or fall back to another display mode. Its icon entry reuses `/favicon.svg` as an SVG of size `any` and purpose `any`.
 
 This follows code-server's fullscreen choice without copying its `window-controls-overlay` display override. DSH has no custom title bar or layout around native window controls, so such an override would supersede fullscreen without owning the required safe layout.
 
@@ -20,7 +20,7 @@ This feature adds no service worker, cache policy, or offline fallback. The mani
 
 ## Verification
 
-The built-Web test parses the emitted manifest and pins the complete metadata object, including the human-visible name, compact name, icon, root identity, launch boundary, and display mode, while also verifying that the production `index.html` retains the link. The `dsh-host-frontend-static` real Loader composition test serves a `.webmanifest` fixture and pins its `application/manifest+json` media type.
+The built-Web test parses the emitted manifest and pins the complete metadata object, including the human-visible name, compact name, icon, root identity, launch boundary, and display mode, while also pinning the production `index.html` link with its credentials attribute. The `dsh-host-frontend-static` real Loader composition test serves a `.webmanifest` fixture and pins its `application/manifest+json` media type.
 
 ## Alternatives considered
 
@@ -30,10 +30,12 @@ The built-Web test parses the emitted manifest and pins the complete metadata ob
 
 **Choose one static background and theme color.** Rejected because the app resolves light and dark palettes at runtime, so either fixed value is knowingly wrong for one supported state.
 
+**Exempt `/manifest.webmanifest` from the front's authentication.** Rejected because it publishes the installed identity to an unauthenticated caller, and every deployment that fronts the harness would have to repeat the exemption — to fix a request the application can simply send correctly.
+
 **Ship raster and maskable icon variants immediately.** Rejected until a supported installation target demonstrates a requirement the existing scalable favicon cannot meet. New variants remain an additive manifest change rather than a prerequisite for exposing the current identity.
 
 **Assert only root and display fields in the built artifact.** Rejected because dropping or changing the product name, compact name, or icon is also a shipped install regression. The test intentionally requires an explicit edit whenever any manifest metadata changes.
 
 ## Consequences
 
-Supporting browsers can discover a stable root-scoped installed identity and fullscreen preference without the application promising offline behavior. Deploying this build below a path prefix requires revisiting the absolute link, identity, launch, scope, and icon URLs together. Browser-specific icon requirements may add variants later, and every intentional metadata change updates the exact built-artifact contract.
+Supporting browsers can discover a stable root-scoped installed identity and fullscreen preference without the application promising offline behavior. Deploying this build below a path prefix requires revisiting the absolute link, identity, launch, scope, and icon URLs together. Deploying it behind an authenticating front works without further configuration, and installing from two origins — a loopback URL and a network one — yields two installs, because identity is per-origin. Browser-specific icon requirements may add variants later, and every intentional metadata change updates the exact built-artifact contract.

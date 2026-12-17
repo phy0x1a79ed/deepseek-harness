@@ -23,10 +23,19 @@ function response(hasDocument = false): RpcResponse<{
   }
 }
 
-function opened(): RpcResponse<{ opened: true }> {
+type OpenValue = { opened: true } | { opened: false; path: string }
+
+function opened(): RpcResponse<OpenValue> {
   return {
     rpcId: 'settings-open' as never,
     result: { ok: true, value: { opened: true } },
+  }
+}
+
+function revealed(path: string): RpcResponse<OpenValue> {
+  return {
+    rpcId: 'settings-open-revealed' as never,
+    result: { ok: true, value: { opened: false, path } },
   }
 }
 
@@ -44,7 +53,7 @@ describe('SettingsDocumentStore', () => {
     const controller = derivedDocumentStore({ settings: { describe, openDocument } })
     await controller.load()
     expect(controller.store.getSnapshot()).toEqual({
-      status: 'ready', opening: false, error: null,
+      status: 'ready', opening: false, error: null, revealedPath: null,
     })
     await controller.open()
     expect(openDocument).toHaveBeenCalledWith({})
@@ -76,8 +85,8 @@ describe('SettingsDocumentStore', () => {
   })
 
   it('collapses concurrent open gestures and recovers after a failure', async () => {
-    let resolveOpen!: (response: RpcResponse<{ opened: true }>) => void
-    const openDocument = vi.fn(() => new Promise<RpcResponse<{ opened: true }>>((resolve) => { resolveOpen = resolve }))
+    let resolveOpen!: (response: RpcResponse<OpenValue>) => void
+    const openDocument = vi.fn(() => new Promise<RpcResponse<OpenValue>>((resolve) => { resolveOpen = resolve }))
     const controller = derivedDocumentStore({
       settings: { describe: () => Promise.resolve(response(true)), openDocument },
     })
@@ -93,6 +102,35 @@ describe('SettingsDocumentStore', () => {
     expect(controller.store.getSnapshot()).toMatchObject({
       status: 'ready', opening: false, error: 'no default editor',
     })
+  })
+
+  it('records the revealed path where the Host reaches no desktop', async () => {
+    const openDocument = vi.fn(() => Promise.resolve(revealed('/home/u/.dsh/settings.yaml')))
+    const controller = derivedDocumentStore({
+      settings: { describe: () => Promise.resolve(response(true)), openDocument },
+    })
+    await controller.load()
+    await controller.open()
+    // Not opening is a success: no diagnostic, and the location to read instead.
+    expect(controller.store.getSnapshot()).toMatchObject({
+      status: 'ready', opening: false, error: null, revealedPath: '/home/u/.dsh/settings.yaml',
+    })
+  })
+
+  it('clears a revealed path when the next gesture opens or fails', async () => {
+    const openDocument = vi.fn()
+      .mockResolvedValueOnce(revealed('/home/u/.dsh/settings.yaml'))
+      .mockResolvedValueOnce(opened())
+    const controller = derivedDocumentStore({
+      settings: { describe: () => Promise.resolve(response(true)), openDocument },
+    })
+    await controller.load()
+    await controller.open()
+    expect(controller.store.getSnapshot().revealedPath).toBe('/home/u/.dsh/settings.yaml')
+    // A deployment can gain an opener between gestures (a display server
+    // appears, config changes), so a stale path must not outlive its answer.
+    await controller.open()
+    expect(controller.store.getSnapshot().revealedPath).toBeNull()
   })
 
   it('reports non-Error native failures and recovers availability via a mirror refresh', async () => {

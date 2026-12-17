@@ -3270,6 +3270,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: {},
           })
         }
+        // Same answer agentPreset.openDocument gives: a deployment with no
+        // desktop to hand the path to reveals it instead of failing. The
+        // document is already materialized above, so the path names a real file.
+        if (!canOpenPaths()) return ok(request, { opened: false as const, path })
         return openTextFile(request, path, signal)
       },
       update: request => settingsWrite(request, request.payload.ns, 'update', request.payload.patch, request.payload.expectedRevision),

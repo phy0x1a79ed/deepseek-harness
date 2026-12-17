@@ -7,7 +7,11 @@ const DIST_ROOT = fileURLToPath(new URL('../dist', import.meta.url))
 
 it('ships install metadata with the built web application', async () => {
   const index = await readFile(join(DIST_ROOT, 'index.html'), 'utf8')
-  expect(index).toContain('<link rel="manifest" href="/manifest.webmanifest" />')
+  // `crossorigin="use-credentials"` is load-bearing, not decoration: the manifest
+  // fetch's credentials mode is `omit` by default, so a deployment that puts the
+  // app behind an authenticating front rejects that one request while every other
+  // asset (which Vite stamps with `crossorigin`) carries the session.
+  expect(index).toContain('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />')
 
   const manifest: unknown = JSON.parse(await readFile(join(DIST_ROOT, 'manifest.webmanifest'), 'utf8'))
   expect(manifest).toEqual({

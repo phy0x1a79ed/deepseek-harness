@@ -27,5 +27,5 @@ Clicking a file path in a tool row opens that path on the host. Non-file tool ro
 
 ## Risks
 
-- Desktop Linux hosts without `xdg-open`, and WSL hosts without working Windows interop (`wslpath` plus `powershell.exe`), fail the RPC; the chat view shows that Host error and offers retry.
+- Desktop Linux hosts without `xdg-open` fail the RPC; the chat view shows that Host error and offers retry. A WSL host whose Windows interop is unreachable reports no opener at all, so a surface that asks first shows the path instead ([headless document reveal](../bug-fix/2026-08-25-headless-settings-document-reveal.md)).
 - Relative paths without a session cwd are forwarded verbatim and may fail on the host.
