@@ -4,14 +4,15 @@
  * the explicit disposer contract.
  */
 
-import { homedir } from 'node:os'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { CallId } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
-import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
+import { ShellEnvRegistry, signSessionKey } from '@deepseek-ai/dsh-shell-env'
 import * as BashEnvPlugin from '@deepseek-ai/dsh-shell-env'
 
 const testToolSignal = new AbortController().signal
@@ -31,6 +32,33 @@ function execution(sessionId?: string): ToolExecution {
       : { agent: { session: { header: { version: 0, id: sessionId, createdAt: 0 } } } as Agent }),
   }
 }
+
+describe('session key', () => {
+  const secret = '0123456789abcdef0123456789abcdef'
+
+  it('signs the subject the way awm does (the golden vector of awm-harness keys.rs)', () => {
+    expect(signSessionKey(Buffer.from(secret), 'ds00ff'))
+      .toBe('ds00ff.65b883ab3e2cf7b9a51e800ca53146f1f919d88314352bb60f6cd861f1b611cd')
+  })
+
+  it('reaches a session\'s shell as AWM_SESSION_KEY, only with a secret, and never for an odd id', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dsh-session-key-')), 'secret')
+    writeFileSync(file, secret)
+    const id = 'session-0e380e38-0e38-4e38-8e38-0e380e380e38'
+    expect(new ShellEnvRegistry(new Context()).sessionEnv(execution(id))).toEqual({})
+
+    vi.stubEnv('AWM_SESSION_SECRET_FILE', file)
+    const registry = new ShellEnvRegistry(new Context())
+    expect(registry.sessionEnv(execution(id))).toEqual({
+      AWM_SESSION_KEY: signSessionKey(Buffer.from(secret), 'ds0e380e380e384e388e380e380e380e38'),
+    })
+    expect(registry.sessionEnv(execution())).toEqual({})
+    expect(registry.sessionEnv(execution('session-a'))).toEqual({})
+
+    writeFileSync(file, 'short')
+    expect(() => new ShellEnvRegistry(new Context())).toThrow('5 bytes')
+  })
+})
 
 describe('ShellEnvRegistry', () => {
   it('collects unconditional shell facts and the current agent session id', () => {

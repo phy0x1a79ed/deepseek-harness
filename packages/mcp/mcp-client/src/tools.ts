@@ -31,6 +31,8 @@ export interface ToolBridgeOptions {
   registrationFailure: 'contain' | 'throw'
   serverName: string
   toolCallTimeoutMs: number
+  /** Send each call the key of the session that makes it, in `_meta["awm/sessionKey"]`. */
+  sessionKey: boolean
 }
 
 /** State for one sync generation: the current set of disposers keyed by public name. */
@@ -53,6 +55,9 @@ const INVALID_NAME_CHARS = /[^A-Za-z0-9_-]/g
 
 /** Hex chars of the SHA-256 identity hash appended on lossy normalization. */
 const HASH_LENGTH = 12
+
+/** The `_meta` member that carries a call's session key to the server. */
+const SESSION_KEY_META = 'awm/sessionKey'
 
 /** Raw result record: the bridge owns JSON-value validation after transport. */
 const RawCallToolResultSchema = z.record(z.string(), z.unknown())
@@ -83,9 +88,17 @@ function callToolUncached(
   args: Record<string, unknown>,
   exec: ToolExecution,
   opts: ToolBridgeOptions,
+  sessionKey: string | undefined,
 ) {
   return client.request(
-    { method: 'tools/call', params: { name: rawName, arguments: args } },
+    {
+      method: 'tools/call',
+      params: {
+        name: rawName,
+        arguments: args,
+        ...sessionKey === undefined ? {} : { _meta: { [SESSION_KEY_META]: sessionKey } },
+      },
+    },
     RawCallToolResultSchema,
     {
       signal: exec.signal,
@@ -317,7 +330,8 @@ function createExecutor(
     // string/number/null). Fallback to {} lets the MCP server produce a
     // specific "missing required param" error the model can learn from.
     const argsObj = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>
-    const result = await callToolUncached(client, rawName, argsObj, exec, opts)
+    const sessionKey = opts.sessionKey ? ctx.get('shellEnv')?.sessionKey(exec.agent) : undefined
+    const result = await callToolUncached(client, rawName, argsObj, exec, opts, sessionKey)
 
     // The SDK may return a legacy `toolResult` shape; normalize to content array.
     if (!Array.isArray(result.content)) {

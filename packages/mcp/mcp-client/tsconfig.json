@@ -25,6 +25,9 @@
       "path": "../../subprocess/subprocess"
     },
     {
+      "path": "../../shell/shell-env"
+    },
+    {
       "path": "../../runtime-diagnostics/invariants"
     },
     {

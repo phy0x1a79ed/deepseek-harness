@@ -339,10 +339,12 @@ export function apply(ctx: Context, config: Config = {}): void {
         : { ...(standingPolicy as SandboxExecutionPolicy), mode: approvedMode }
       const workdir = resolveWorkdir(args.workdir, exec, standingPolicy?.workspaceRoot)
       const dshEnv = ctx.shellEnv.collect(exec)
+      const sessionEnv = ctx.shellEnv.sessionEnv(exec)
       const request = {
         command: args.command,
         ...workdir !== undefined ? { workdir } : {},
         ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
+        ...Object.keys(sessionEnv).length === 0 ? {} : { env: sessionEnv },
         dshEnv,
         ...policy !== undefined ? { sandboxPolicy: policy } : {},
       }

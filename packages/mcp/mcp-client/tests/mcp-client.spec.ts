@@ -144,6 +144,7 @@ function textAt(content: readonly ContentBlock[], index = 0): string {
 }
 
 const defaultOpts: ToolBridgeOptions = {
+  sessionKey: false,
   registrationFailure: 'contain',
   serverName: 'srv',
   toolCallTimeoutMs: 60_000,
@@ -411,6 +412,28 @@ describe('tool execution', () => {
       undefined,
       expect.objectContaining({ timeout: 60_000 }),
     )
+  })
+
+  it('puts the calling session\'s key in _meta when the server opts in, and sends none otherwise', async () => {
+    const keyed = { sessionKey: (agent: unknown) => (agent === undefined ? undefined : 'ds00ff.tag') }
+    ctx.provide('shellEnv', keyed as never)
+    const client = createMockClient([{ name: 'echo', inputSchema: { type: 'object' } }])
+    await syncTools(client as never, ctx, { ...defaultOpts, sessionKey: true }, new Map())
+    const call = (agent?: object) => ctx.tools.execute({
+      signal: testToolSignal, callId: CallId('c1'), name: 'mcp__srv__echo', arguments: {}, ...agent === undefined ? {} : { agent: agent as never },
+    })
+
+    await call(agentOn())
+    expect(client.callTool).toHaveBeenLastCalledWith(
+      { name: 'echo', arguments: {}, _meta: { 'awm/sessionKey': 'ds00ff.tag' } }, undefined, expect.anything(),
+    )
+    await call()
+    expect(client.callTool).toHaveBeenLastCalledWith({ name: 'echo', arguments: {} }, undefined, expect.anything())
+
+    const plain = createMockClient([{ name: 'echo', inputSchema: { type: 'object' } }])
+    await syncTools(plain as never, ctx, defaultOpts, new Map())
+    await call(agentOn())
+    expect(plain.callTool).not.toHaveBeenCalled()
   })
 
   it('sends the raw name for normalized public names', async () => {

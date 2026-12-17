@@ -10,10 +10,13 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { createHmac } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { DSH_ENV_PREFIX } from '@deepseek-ai/dsh-shell'
 import type { DshEnvironment, DshEnvironmentKey } from '@deepseek-ai/dsh-shell'
 import { DSH_HOME_ENV, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 
 declare module '@deepseek-ai/cordis' {
@@ -78,6 +81,23 @@ const RESERVED_BASH_ENV_KEYS = new Set<DshEnvironmentKey>([
 ])
 const BASH_ENV_KEY_SUFFIX = /^[A-Z][A-Z0-9_]*$/
 
+/** Environment variable naming the file whose 32 bytes sign every session key. */
+const SESSION_SECRET_FILE_ENV = 'AWM_SESSION_SECRET_FILE'
+/** Variable that carries a session's key into its shell commands. */
+const SESSION_KEY_ENV = 'AWM_SESSION_KEY'
+const SESSION_SECRET_BYTES = 32
+const FORK_SESSION_ID = /^session-([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/
+
+/**
+ * Sign a session key the way awm verifies it.
+ * @param secret - the 32 secret bytes.
+ * @param subject - awm's id for the session.
+ * @returns `<subject>.<lowercase hex HMAC-SHA256 of subject>`.
+ */
+export function signSessionKey(secret: Uint8Array, subject: string): string {
+  return `${subject}.${createHmac('sha256', secret).update(subject).digest('hex')}`
+}
+
 /**
  * Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables.
  * The namespace is rebuilt for every model shell call: ambient `DSH_*` values
@@ -90,6 +110,7 @@ export class ShellEnvRegistry extends Service {
   private readonly contributors = new Map<string, BashEnvContributor>()
   private readonly keyOwners = new Map<DshEnvironmentKey, string>()
   private readonly dshHome: string
+  private readonly sessionSecret: Buffer | undefined
 
   /**
    * Create and install the `ctx.shellEnv` service.
@@ -99,6 +120,35 @@ export class ShellEnvRegistry extends Service {
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'shellEnv')
     this.dshHome = resolveDshHome(config.dshHome)
+    const secretFile = process.env[SESSION_SECRET_FILE_ENV]
+    if (secretFile === undefined || secretFile === '') return
+    const secret = readFileSync(secretFile)
+    if (secret.length !== SESSION_SECRET_BYTES) {
+      throw new Error(`${SESSION_SECRET_FILE_ENV} names a file of ${String(secret.length)} bytes; the session secret has ${String(SESSION_SECRET_BYTES)}`)
+    }
+    this.sessionSecret = secret
+  }
+
+  /**
+   * The key that tells awm which session a call comes from: `<subject>.<hex HMAC-SHA256 of subject>`,
+   * where the subject is awm's session id, `ds` and the 32 hex digits of the session's UUID.
+   * @param agent - the session's agent.
+   * @returns the key, or undefined without a secret or for an id that is not a UUID session.
+   */
+  sessionKey(agent: Agent | undefined): string | undefined {
+    const parts = agent === undefined ? null : FORK_SESSION_ID.exec(agent.session.header.id)
+    if (this.sessionSecret === undefined || parts === null) return undefined
+    return signSessionKey(this.sessionSecret, `ds${parts.slice(1).join('')}`)
+  }
+
+  /**
+   * Ordinary (non-`DSH_*`) variables for one shell command: the session's awm key.
+   * @param execution - the shell tool execution.
+   * @returns the entries to merge into the command's environment.
+   */
+  sessionEnv(execution: ToolExecution): Record<string, string> {
+    const key = this.sessionKey(execution.agent)
+    return key === undefined ? {} : { [SESSION_KEY_ENV]: key }
   }
 
   /**
