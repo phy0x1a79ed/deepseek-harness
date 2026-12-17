@@ -1,7 +1,10 @@
 /** Behavior of the /api browser-trust fence (rebinding + cross-site defense). */
 
-import { describe, expect, it } from 'vitest'
-import { assertTrustedAuthority, isTrustedApiRequest } from '../src/api-request-trust.ts'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { API_TOKEN_HEADER, assertTrustedAuthority, isTrustedApiRequest } from '../src/api-request-trust.ts'
 
 function request(headers: Record<string, string | undefined>): { headers: Record<string, string | undefined> } {
   return { headers }
@@ -95,6 +98,25 @@ describe('isTrustedApiRequest', () => {
     const trusted = ['harness.internal:3080 ']
     expect(isTrustedApiRequest(request({ host: 'harness.internal:9999', origin: 'http://harness.internal:9999' }), trusted)).toBe(false)
     expect(isTrustedApiRequest(request({ host: 'harness.internal:3080', origin: 'http://harness.internal:3080' }), trusted)).toBe(true)
+  })
+
+  it('takes only a request that carries the token of AWM_API_TOKEN_FILE, when it is set', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'api-token-'))
+    const file = join(dir, 'api.token')
+    writeFileSync(file, 'abc123\n')
+    vi.stubEnv('AWM_API_TOKEN_FILE', file)
+    try {
+      const host = '127.0.0.1:3080'
+      expect(isTrustedApiRequest(request({ host, [API_TOKEN_HEADER]: 'abc123' }), [])).toBe(true)
+      expect(isTrustedApiRequest(request({ host }), [])).toBe(false)
+      expect(isTrustedApiRequest(request({ host, [API_TOKEN_HEADER]: 'abc124' }), [])).toBe(false)
+      expect(isTrustedApiRequest(request({ host: 'evil.example', [API_TOKEN_HEADER]: 'abc123' }), [])).toBe(false)
+      vi.stubEnv('AWM_API_TOKEN_FILE', join(dir, 'missing'))
+      expect(isTrustedApiRequest(request({ host, [API_TOKEN_HEADER]: '' }), [])).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080' }), [])).toBe(true)
   })
 
   it('refuses malformed or untrusted authorities on browser requests', () => {

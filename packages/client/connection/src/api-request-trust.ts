@@ -10,11 +10,44 @@
  * forge. Non-browser and remote clients pass the same fence via loopback,
  * deployment-derived LAN IP literals, or a declared `trustedHosts` authority.
  * Network reachability and authentication stay out of scope: binding policy
- * belongs to the webserver config, and this fence is not an auth layer.
+ * belongs to the webserver config. The one exception is awm's: with
+ * `AWM_API_TOKEN_FILE` set, a request must also carry that file's token.
  */
 
+import { timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { IncomingHttpHeaders } from 'node:http'
 import { isLoopbackHostname } from './loopback-hostname.ts'
+
+/** Environment variable naming the file whose token every /api request must carry. */
+const API_TOKEN_FILE_ENV = 'AWM_API_TOKEN_FILE'
+/** Header that carries the token. */
+export const API_TOKEN_HEADER = 'x-awm-api-token'
+
+let apiToken: { file: string; token: Buffer | undefined } | undefined
+
+/**
+ * Whether the request carries the token the file in `AWM_API_TOKEN_FILE` holds. Without the
+ * variable every request passes; a file that cannot be read passes none.
+ * @param headers - the request headers.
+ * @returns true when no token is required or the request carries it.
+ */
+function carriesApiToken(headers: IncomingHttpHeaders | Headers): boolean {
+  const file = process.env[API_TOKEN_FILE_ENV]
+  if (file === undefined || file === '') return true
+  if (apiToken?.file !== file) {
+    let token: Buffer | undefined
+    try {
+      token = Buffer.from(readFileSync(file, 'utf8').trim())
+    } catch {
+      token = undefined
+    }
+    apiToken = { file, token: token?.length === 0 ? undefined : token }
+  }
+  const expected = apiToken.token
+  const sent = Buffer.from(header(headers, API_TOKEN_HEADER) ?? '')
+  return expected !== undefined && sent.length === expected.length && timingSafeEqual(sent, expected)
+}
 
 /** The request facts the fence reads from either HTTP representation. */
 interface ApiTrustRequest {
@@ -94,6 +127,7 @@ function isTrustedAuthority(hostUrl: URL, trustedHosts: readonly string[]): bool
  * @returns true when the Host is ours (loopback or trusted) and any attached browser markers are same-origin.
  */
 export function isTrustedApiRequest(request: ApiTrustRequest, trustedHosts: readonly string[]): boolean {
+  if (!carriesApiToken(request.headers)) return false
   // Host fence (DNS-rebinding defense), applied to every request: the browser
   // fills Host from the URL it believes it is talking to, so a rebound page
   // carries the attacker's domain here even though the socket lands on this
