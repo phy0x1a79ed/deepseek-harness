@@ -535,6 +535,7 @@ describe('Host Workspace increments', () => {
     const sessionId = SessionId('session-to-archive')
     expectOk(await api.sessions.create(request({ workspaceId: workspace.workspaceId, sessionId })))
     expect(expectOk(await api.workspace.list(request({}))).archivedSessionIds).toEqual([])
+    expect(expectOk(await api.sessions.list(request({}))).items.find(item => item.sessionId === sessionId)).not.toHaveProperty('archived')
 
     const abort = new AbortController()
     const stream: AsyncIterator<RpcRequest<HostFrame>> =
@@ -551,6 +552,8 @@ describe('Host Workspace increments', () => {
     expect(listed.archivedSessionIds).toEqual([sessionId])
     expect(listed.items[0]?.sessionIds).toEqual([sessionId])
     expect(expectOk(await api.sessions.list(request({}))).items.map(item => item.sessionId)).toContain(sessionId)
+    // The list row says which sessions are archived; others carry no flag.
+    expect(expectOk(await api.sessions.list(request({}))).items.find(item => item.sessionId === sessionId)?.archived).toBe(true)
 
     // The idempotent repeat emits no second frame: the next observed frame is
     // the workspace-changed of a later attach, not another archive snapshot.

@@ -1942,7 +1942,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       // Logs without a cwd are not served; every session records its project
       // at create time.
       async list(request) {
-        return ok(request, { items: await listVisibleSessionSummaries() })
+        const archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+        const items = (await listVisibleSessionSummaries())
+          .map(item => archived.has(item.sessionId) ? { ...item, archived: true as const } : item)
+        return ok(request, { items })
       },
 
       async search(request, signal) {

@@ -205,6 +205,12 @@ export interface SessionSummary {
   /** Session working directory (header.cwd passthrough); absent when unrecorded. */
   cwd?: string
   /**
+   * Present and true when the session is in the archive set. An archived
+   * session still lists and still accepts prompts: archiving only hides it
+   * from grouping surfaces.
+   */
+  archived?: true
+  /**
    * Agent preset this session's agent was composed from (header passthrough);
    * absent when the deployment composes no presets. A surface offering a
    * switch reads this to show what the session actually runs rather than what
