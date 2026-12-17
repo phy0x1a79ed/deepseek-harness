@@ -733,6 +733,9 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     await this.waitForRetirement(id)
     if (this.ctx.sessions.get(id) !== undefined) throw new Error(`cannot move session "${id}" while it is live`)
     return this.serialize(id, async () => {
+      // A resume may have reserved the id or published its Session while this move queued.
+      this.preparations.assertWritable(id)
+      if (this.ctx.sessions.get(id) !== undefined) throw new Error(`cannot move session "${id}" while it is live`)
       const meta = await relocateStored(id, cwd)
       this.states.delete(id)
       this.preparations.invalidate(id)

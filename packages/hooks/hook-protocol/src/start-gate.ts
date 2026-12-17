@@ -14,10 +14,12 @@ export interface StartGate<Key extends object, Context> {
    */
   begin(key: Key, run: Promise<Context | undefined>): void
   /**
-   * Resolve once every start-hook run recorded for the agent has settled.
+   * Resolve once every start-hook run recorded for the agent has settled, or at once when the
+   * signal aborts, so a cancel or teardown never waits behind a slow hook.
    * @param key - the agent about to make a model request.
+   * @param signal - the turn's abort signal.
    */
-  settled(key: Key): Promise<void>
+  settled(key: Key, signal?: AbortSignal): Promise<void>
   /**
    * Remove and return the contexts the agent's settled runs produced, in settling order.
    * @param key - the agent whose step is entering.
@@ -44,8 +46,23 @@ export function createStartGate<Key extends object, Context>(): StartGate<Key, C
       pending.set(key, entry)
       entry.runs.push(run.then((context) => { if (context !== undefined) entry.contexts.push(context) }))
     },
-    async settled(key) {
-      await Promise.allSettled(pending.get(key)?.runs ?? [])
+    async settled(key, signal) {
+      const runs = Promise.allSettled(pending.get(key)?.runs ?? [])
+      if (signal === undefined) {
+        await runs
+        return
+      }
+      let onAbort!: () => void
+      const aborted = new Promise<void>((resolve) => {
+        onAbort = () => { resolve() }
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      })
+      try {
+        await Promise.race([runs, aborted])
+      } finally {
+        signal.removeEventListener('abort', onAbort)
+      }
     },
     take(key) {
       const entry = pending.get(key)

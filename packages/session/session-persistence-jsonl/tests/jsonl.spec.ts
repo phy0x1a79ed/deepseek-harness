@@ -1,7 +1,7 @@
 import { MessageId, createUserMessage, createMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { appendFile, mkdtemp, mkdir, rm, readFile, writeFile, readdir, stat, symlink } from 'node:fs/promises'
+import { appendFile, mkdtemp, mkdir, rm, readFile, writeFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
@@ -801,6 +801,48 @@ describe.each(['none', 'zstd'] as const)('JsonlSessionPersistence: moving a stor
     await expect(stat(sessionDir(dir, '/work/a', m.id))).rejects.toThrow()
     await ctx.fiber.dispose()
   })
+
+  it('moves between folders whose project directory name is the same, and ignores a move to the same folder', async () => {
+    const dir = await freshRoot()
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root: dir, compression })
+    const m = meta('lossy', '/p/awm/cxh')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    const before = await ctx.sessionPersistence.load(m.id)
+
+    expect((await ctx.sessionPersistence.relocate(m.id, '/p/awm/cxh')).cwd).toBe('/p/awm/cxh')
+    expect((await ctx.sessionPersistence.relocate(m.id, '/p/awm-cxh')).cwd).toBe('/p/awm-cxh')
+    const after = await ctx.sessionPersistence.load(m.id)
+    expect(after.meta.cwd).toBe('/p/awm-cxh')
+    expect(after.events).toEqual(before.events)
+    expect((await ctx.sessionPersistence.list()).map(h => h.cwd)).toEqual(['/p/awm-cxh'])
+    await ctx.fiber.dispose()
+  })
+
+  it('after a move that stopped before the old log was removed, the newer log stands', async () => {
+    const dir = await freshRoot()
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root: dir, compression })
+    const m = meta('crashed', '/work/a')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    const old = logPath(dir, '/work/a', m.id, compression)
+    const kept = await readFile(old)
+    await ctx.sessionPersistence.relocate(m.id, '/work/b')
+    await mkdir(sessionDir(dir, '/work/a', m.id), { recursive: true })
+    await writeFile(old, kept)
+    await utimes(old, 1, 1)
+    const warn = vi.fn()
+    ctx.logger.warn = warn as never
+
+    expect((await ctx.sessionPersistence.list()).map(h => h.cwd)).toEqual(['/work/b'])
+    expect((await ctx.sessionPersistence.load(m.id)).meta.cwd).toBe('/work/b')
+    expect(warn).toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
 })
 
 describe('JsonlSessionPersistence: write path (session/event → flush)', () => {
@@ -1361,17 +1403,21 @@ describe('JsonlSessionPersistence: edge cases', () => {
     await expect(ctx.sessionPersistence.list()).rejects.toThrow(/header id cannot name a storage path/)
   })
 
-  it('load and list reject one id materialized in multiple project directories', async () => {
+  it('load and list use the newest of one id materialized in multiple project directories, and warn', async () => {
     const id = SessionId('duplicate')
-    for (const cwd of ['/a', '/b']) {
+    for (const [index, cwd] of ['/a', '/b'].entries()) {
       const m = meta(id, cwd)
       await mkdir(sessionDir(root, cwd, id), { recursive: true })
       const content = [JSON.stringify(toHeaderLine(m)), ...oneTurnLog().map(event => JSON.stringify(event))].join('\n') + '\n'
       await writeFile(rawLogPath(root, cwd, id), content)
+      await utimes(rawLogPath(root, cwd, id), 1000 + index, 1000 + index)
     }
+    const warn = vi.fn()
+    ctx.logger.warn = warn as never
 
-    await expect(ctx.sessionPersistence.load(id)).rejects.toThrow(/appears in multiple project directories/)
-    await expect(ctx.sessionPersistence.list()).rejects.toThrow(/appears in multiple project directories/)
+    expect((await ctx.sessionPersistence.load(id)).meta.cwd).toBe('/b')
+    expect((await ctx.sessionPersistence.list()).map(header => [header.id, header.cwd])).toEqual([[id, '/b']])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('using'))
   })
 
   it('a DIFFERENT live session object reusing a disposed id gets its own init (no stale cache)', async () => {

@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import AgentRegistry, { Inbox } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
@@ -64,6 +65,8 @@ async function harness(
   extras: {
     openPath?: (path: string, signal: AbortSignal) => Promise<void>
     canOpenPath?: () => boolean
+    persistence?: object
+    disposeGate?: Promise<void>
   } = {},
 ) {
   const ctx = new Context()
@@ -75,8 +78,9 @@ async function harness(
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
-  ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
+  ctx.provide('sessionPersistence', (extras.persistence ?? { list: () => Promise.resolve([]) }) as never)
   await ctx.plugin(WorkspaceRegistry)
+  const made = new Map<string, Agent>()
 
   const factory: AgentFactory = {
     async createAgent(_ownerCtx, options) {
@@ -85,12 +89,13 @@ async function harness(
         options.meta === undefined ? {} : { meta: options.meta },
       )
       const agent = stubAgent(session)
+      made.set(String(options.sessionId), agent)
       const unregister = ctx.agents.register(agent)
       return {
         agent,
-        dispose: () => {
+        dispose: async () => {
+          await extras.disposeGate
           unregister()
-          return Promise.resolve()
         },
       }
     },
@@ -108,7 +113,12 @@ async function harness(
     ...extras.openPath === undefined ? {} : { openPath: extras.openPath },
     ...extras.canOpenPath === undefined ? {} : { canOpenPath: extras.canOpenPath },
   })
-  return { api, ctx, storageDomain, root }
+  return { api, ctx, storageDomain, root, made }
+}
+
+/** Append a plugin-owned event the core event map does not name. */
+function appendUntyped(session: Session, type: string): void {
+  (session as unknown as { append(type: string, data: object): unknown }).append(type, {})
 }
 
 /** Stage one directory under the harness root for path adoption. */
@@ -540,6 +550,56 @@ describe('Host Workspace increments', () => {
       expect((await api.sessions.move(request({ sessionId: ghost, cwd }))).result)
         .toMatchObject({ ok: false, error: { code: 'directory-unreadable', details: { path: cwd } } })
     }
+  })
+
+  describe('closing a live session', () => {
+    const header = (id: string, cwd: string) => ({ id, cwd, createdAt: 1, delegationDepth: 0 })
+
+    it('moves an idle session and refuses while queued prompts or a compaction would be lost', async () => {
+      const relocated: string[] = []
+      const id = SessionId('s-close')
+      let stored: unknown[] = []
+      const persistence = {
+        list: () => Promise.resolve(stored),
+        relocate: (sessionId: string, cwd: string) => { relocated.push(`${sessionId}:${cwd}`); return Promise.resolve(header(sessionId, cwd)) },
+      }
+      const { api, root, made } = await harness(undefined, undefined, { persistence })
+      expectOk(await api.sessions.create(request({ cwd: root, sessionId: id })))
+      const agent = made.get(id)!
+      stored = [header(id, '/a')]
+
+      agent.inbox.append('next-turn', createUserMessage({ content: [{ type: 'text', text: 'later' }], source: { kind: 'user' } }))
+      expect((await api.sessions.move(request({ sessionId: id, cwd: root }))).result)
+        .toMatchObject({ ok: false, error: { code: 'agent-busy', details: { reason: 'queued-prompts' } } })
+      agent.inbox.clear()
+
+      appendUntyped(agent.session, 'compaction/start')
+      expect((await api.sessions.move(request({ sessionId: id, cwd: root }))).result)
+        .toMatchObject({ ok: false, error: { code: 'agent-busy', details: { reason: 'compaction' } } })
+      appendUntyped(agent.session, 'compaction/end')
+
+      expect((await api.sessions.move(request({ sessionId: id, cwd: root }))).result).toEqual({ ok: true, value: { cwd: root } })
+      expect(relocated).toEqual([`${id}:${root}`])
+      expect(made.get(id)).toBe(agent)
+    })
+
+    it('holds a prompt that arrives during an unload and never gives it to the agent going away', async () => {
+      let release!: () => void
+      const disposeGate = new Promise<void>((resolve) => { release = resolve })
+      const id = SessionId('s-unload')
+      const { api, root, made } = await harness(undefined, undefined, { disposeGate })
+      expectOk(await api.sessions.create(request({ cwd: root, sessionId: id })))
+      const agent = made.get(id)!
+      const followup = vi.spyOn(agent, 'followup')
+
+      const unloading = api.sessions.unload(request({ sessionId: id }))
+      const prompting = api.sessions.prompt(request({ sessionId: id, mode: 'queue', content: [{ type: 'text', text: 'hi' }] }))
+      await Promise.resolve()
+      release()
+      expect((await unloading).result).toEqual({ ok: true, value: { unloaded: true } })
+      expect((await prompting).result.ok).toBe(false)
+      expect(followup).not.toHaveBeenCalled()
+    })
   })
 
   it('archives a session into the global set, keeps its accounting, and streams the set once', async () => {

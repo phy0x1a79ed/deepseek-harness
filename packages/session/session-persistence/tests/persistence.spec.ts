@@ -224,6 +224,16 @@ class ControlledBackend implements PersistenceBackend<never> {
     }
   }
 
+  readonly relocations: string[] = []
+
+  async relocateStored(id: SessionId, cwd: string): Promise<SessionHeader> {
+    const entry = this.store.get(id)
+    if (entry === undefined) throw new Error(`session "${id}" not found`)
+    entry.meta = { ...entry.meta, cwd }
+    this.relocations.push(`${id}:${cwd}`)
+    return structuredClone(entry.meta)
+  }
+
   async commitRepair(m: SessionHeader, _tornMarker: undefined, closers: readonly SessionEvent[]): Promise<void> {
     this.repairAttempts += 1
     const entry = this.store.get(m.id)
@@ -1185,6 +1195,30 @@ describe('PersistenceCoordinator session preparations', () => {
       }])).rejects.toThrow(/persisted preparation is reserved/)
     } finally {
       preparation?.[Symbol.dispose]()
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('PersistenceCoordinator relocate', () => {
+  it('refuses a move that queued behind a resume which then reserved or published the id', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('relocate-race')
+    backend.store.set(id, { meta: meta(id, '/a'), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+    try {
+      expect((await coordinator.relocate(id, '/b')).cwd).toBe('/b')
+      const preparation = await coordinator.prepare(id)
+      await expect(coordinator.relocate(id, '/c')).rejects.toThrow(/preparation is reserved/)
+      expect(backend.relocations).toEqual([`${id}:/b`])
+      preparation[Symbol.dispose]()
+    } finally {
       await fiber.dispose()
       await ctx.fiber.dispose()
     }

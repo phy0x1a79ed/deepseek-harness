@@ -201,7 +201,7 @@ export function apply(ctx: Context, config: Config): void {
   // UserPromptSubmit → PreStepDecision. Codex supports reject, not rewrite or ask.
   ctx.on('agent/pre-step', async ({ agent, messages, turn, signal }, next): Promise<PreStepDecision> => {
     if (messages.length === 0) return next()
-    await startGate.settled(agent)
+    await startGate.settled(agent, signal)
     const payload = {
       ...base(ctx, agent, 'UserPromptSubmit', model),
       turn_id: String(turn),

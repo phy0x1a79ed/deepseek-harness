@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-settings/types'
 
 export {
   ApiRemoteSessionNotFound,
+  SessionClosing,
   ApiRemoteSubagentSessionOwnership,
   apiRemoteSubagentOwnershipError,
   createApiRemoteAgentResolver,

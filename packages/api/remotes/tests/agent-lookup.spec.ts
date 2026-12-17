@@ -4,7 +4,7 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import SessionStore from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { createApiRemoteAgentResolver } from '@deepseek-ai/dsh-api-remotes'
+import { SessionClosing, createApiRemoteAgentResolver } from '@deepseek-ai/dsh-api-remotes'
 import { TypertLookupFailure } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 
@@ -150,5 +150,31 @@ describe('API Remote Agent resolver races', () => {
     await expect(resolution).rejects.toBeInstanceOf(TypertLookupFailure)
     await expect(resolution).rejects.toMatchObject({ failure: { code: 'agent-busy' } })
     await ctx.fiber.dispose()
+  })
+})
+
+describe('SessionClosing', () => {
+  it('holds waiters during a close, runs closes one at a time, and waits for a resume in flight', async () => {
+    const closing = new SessionClosing()
+    const id = sid('closing')
+    const order: string[] = []
+    let finishResume!: () => void
+    closing.opening(id, new Promise<void>((resolve) => { finishResume = () => { order.push('resumed'); resolve() } }))
+    let finishFirst!: () => void
+    const first = closing.close(id, () => new Promise<void>((resolve) => {
+      order.push('first closes')
+      finishFirst = resolve
+    }))
+    const second = closing.close(id, () => { order.push('second closes'); return Promise.resolve() })
+    const waiter = closing.wait(id).then(() => order.push('waiter released'))
+    expect(closing.isClosing(id)).toBe(true)
+    await Promise.resolve()
+    expect(order).toEqual([])
+    finishResume()
+    await vi.waitFor(() => { expect(order).toEqual(['resumed', 'first closes']) })
+    finishFirst()
+    await Promise.all([first, second, waiter])
+    expect(order).toEqual(['resumed', 'first closes', 'second closes', 'waiter released'])
+    expect(closing.isClosing(id)).toBe(false)
   })
 })

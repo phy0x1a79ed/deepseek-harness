@@ -106,6 +106,7 @@ import {
   API_REMOTE_FORWARDED_EVENTS,
   apiRemoteSubagentOwnershipError,
   createApiRemoteAgentResolver,
+  SessionClosing,
   hasApiRemoteSubagentOwner,
   inspectApiRemoteSession,
 } from '@deepseek-ai/dsh-api-remotes'
@@ -1066,6 +1067,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const presetSwitches = new Map<SessionId, Promise<unknown>>()
   /** Client-chosen identity creation/resume, deduplicated across concurrent retries. */
   const sessionCreations = new Map<SessionId, Promise<Agent>>()
+  /** Holds lookups of a session back while it is unloaded or moved. */
+  const closing = new SessionClosing()
   /** Disposers of the agents this proxy made live: the only way to unload one. */
   const handles = new Map<SessionId, AgentHandle>()
   ctx.on('agent/disposed', ({ agent }) => {
@@ -1082,6 +1085,40 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     handles.set(handle.agent.id, handle)
     return handle.agent
   }
+  /** Stop a session's continuable subagents child-first, then free its agent. */
+  async function dispose(handle: AgentHandle): Promise<void> {
+    try {
+      await ctx.get('subagents')?.drainContinuableDescendants([handle.agent])
+    } catch (error: unknown) {
+      ctx.logger.warn(`api-proxy: continuable subagent teardown failed: ${String(error)}`)
+    }
+    await handle.dispose()
+  }
+
+  /** What a move would throw away on this live agent, if anything: the first of four things. */
+  async function moveBlocker(agent: Agent): Promise<{ reason: string; what: string; remedy: string } | undefined> {
+    if (agent.status !== 'idle') return { reason: 'running', what: 'is running', remedy: 'cancel it' }
+    if (agent.inbox.hasPending) return { reason: 'queued-prompts', what: 'has queued prompts', remedy: 'run or remove them' }
+    const events = agent.session.events
+    for (let i = events.length - 1; i >= 0; i--) {
+      const type: string | undefined = events[i]?.type
+      if (type === 'compaction/end') break
+      if (type === 'compaction/start') return { reason: 'compaction', what: 'is compacting', remedy: 'wait for the compaction to end' }
+    }
+    if (ctx.get('jobs')?.list(agent).some(job => job.status === 'running' || job.status === 'stopping') === true) {
+      return { reason: 'background-jobs', what: 'has background jobs running', remedy: 'wait for them or stop them' }
+    }
+    try {
+      const tree = await ctx.subagents.listDescendants(agent.id)
+      if (tree.some(entry => entry.kind === 'child' && entry.activity === 'running')) {
+        return { reason: 'subagents', what: 'has live subagents', remedy: 'unload it to stop them' }
+      }
+    } catch {
+      // No subagent catalogue in this composition: nothing to refuse for.
+    }
+    return undefined
+  }
+
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
@@ -1224,6 +1261,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const agentFor = createApiRemoteAgentResolver(ctx, {
     agentOptions,
     onHandle: retain,
+    closing,
     setup: async ({ meta, events }) =>
       (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
   })
@@ -1579,6 +1617,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     checkPersistedIdentity: boolean,
     presetId?: string,
   ): Promise<Agent> {
+    await closing.wait(sessionId)
     let creation = sessionCreations.get(sessionId)
     if (creation === undefined) {
       creation = (async () => {
@@ -1651,6 +1690,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         sessionCreations.delete(sessionId)
       })
       sessionCreations.set(sessionId, creation)
+      closing.opening(sessionId, creation)
     }
     const agent = await creation
     if (hasSubagentOwner(agent.session, agent)) throw new SubagentSessionOwnership(sessionId)
@@ -2415,6 +2455,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }
             const durable = await durablePromptContent(ctx, content)
             const message: UserMessage = createUserMessage({ content: durable, source })
+            // An unload or move that began since the agent was resolved would drop this prompt.
+            if (closing.isClosing(sessionId) || ctx.agents.get(sessionId) !== agent) {
+              return err(request, {
+                code: 'agent-busy',
+                message: `session "${sessionId}" was unloaded or moved as the prompt arrived; send it again`,
+                details: { reason: 'closed' },
+              })
+            }
             if (mode === 'steer') agent.steer(message)
             else agent.followup(message)
           } catch (error: unknown) {
@@ -2552,18 +2600,20 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         return Promise.resolve(ok(request, { accepted: true as const }))
       },
 
-      async unload(request) {
+      unload(request) {
         const { sessionId } = request.payload
-        const agent = ctx.agents.get(sessionId)
-        if (agent === undefined) {
-          const stored = await ctx.get('sessionPersistence')?.list()
-          if (stored?.some(header => header.id === sessionId) === true) return ok(request, { unloaded: false })
-          return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
-        }
-        const handle = ownedHandle(sessionId, agent)
-        if (!('dispose' in handle)) return err(request, handle)
-        await handle.dispose()
-        return ok(request, { unloaded: true })
+        return closing.close(sessionId, async () => {
+          const agent = ctx.agents.get(sessionId)
+          if (agent === undefined) {
+            const stored = await ctx.get('sessionPersistence')?.list()
+            if (stored?.some(header => header.id === sessionId) === true) return ok(request, { unloaded: false })
+            return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
+          }
+          const handle = ownedHandle(sessionId, agent)
+          if (!('dispose' in handle)) return err(request, handle)
+          await dispose(handle)
+          return ok(request, { unloaded: true })
+        })
       },
 
       async move(request) {
@@ -2572,25 +2622,32 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           code: 'directory-unreadable', message: `"${cwd}" is not a readable directory`, details: { path: cwd },
         })
         if (!isAbsolute(cwd) || !(await stat(cwd).then(info => info.isDirectory(), () => false))) return unreadable()
-        const persistence = ctx.get('sessionPersistence')
-        const stored = await persistence?.list()
-        if (persistence === undefined || stored?.some(header => header.id === sessionId) !== true) {
-          return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
-        }
-        const agent = ctx.agents.get(sessionId)
-        if (agent !== undefined) {
-          const handle = ownedHandle(sessionId, agent)
-          if (!('dispose' in handle)) return err(request, handle)
-          if (agent.status !== 'idle') {
-            return err(request, { code: 'agent-busy', message: `session "${sessionId}" is running; cancel it before moving it`, details: { reason: 'running' } })
+        return closing.close(sessionId, async () => {
+          const persistence = ctx.get('sessionPersistence')
+          const stored = await persistence?.list()
+          if (persistence === undefined || stored?.some(header => header.id === sessionId) !== true) {
+            return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
           }
-          await handle.dispose()
-        }
-        try {
-          return ok(request, { cwd: (await persistence.relocate(sessionId, cwd)).cwd ?? cwd })
-        } catch (error: unknown) {
-          return err(request, { code: 'internal', message: `failed to move session "${sessionId}": ${String(error)}`, details: {} })
-        }
+          const agent = ctx.agents.get(sessionId)
+          if (agent !== undefined) {
+            const handle = ownedHandle(sessionId, agent)
+            if (!('dispose' in handle)) return err(request, handle)
+            const blocker = await moveBlocker(agent)
+            if (blocker !== undefined) {
+              return err(request, {
+                code: 'agent-busy',
+                message: `session "${sessionId}" ${blocker.what}; ${blocker.remedy} before moving it`,
+                details: { reason: blocker.reason },
+              })
+            }
+            await dispose(handle)
+          }
+          try {
+            return ok(request, { cwd: (await persistence.relocate(sessionId, cwd)).cwd ?? cwd })
+          } catch (error: unknown) {
+            return err(request, { code: 'internal', message: `failed to move session "${sessionId}": ${String(error)}`, details: {} })
+          }
+        })
       },
     },
 

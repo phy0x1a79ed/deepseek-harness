@@ -9,7 +9,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { readdirSync } from 'node:fs'
-import { open, mkdir, readFile, readdir, realpath, link, rm, rmdir, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readFile, readdir, realpath, link, rename, rm, rmdir, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -477,8 +477,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     signal?.throwIfAborted()
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
-    const artifacts: Array<{ header: SessionHeader; path: string }> = []
-    const ids = new Set<SessionId>()
+    const artifacts = new Map<SessionId, { header: SessionHeader; path: string }>()
     for (const project of await this.listProjectDirs(signal)) {
       signal?.throwIfAborted()
       for (const dir of await this.listSessionDirs(project, signal)) {
@@ -501,24 +500,48 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
         if (meta === undefined) continue // not a session header
         await this.assertStoredIdentity(path, meta, undefined, signal)
         signal?.throwIfAborted()
-        if (ids.has(meta.id)) {
-          throw new Error(`duplicate JSONL session id "${meta.id}" appears in multiple project directories`)
+        const rival = artifacts.get(meta.id)
+        if (rival === undefined) {
+          artifacts.set(meta.id, { header: meta, path })
+        } else {
+          const newest = await this.newestLog(meta.id, [rival.path, path])
+          if (newest === path) artifacts.set(meta.id, { header: meta, path })
         }
-        ids.add(meta.id)
-        artifacts.push({ header: meta, path })
       }
     }
     signal?.throwIfAborted()
-    return artifacts
+    return [...artifacts.values()]
+  }
+
+  /**
+   * Choose among several logs of one id, as a move leaves behind when it stops between its
+   * two steps: the most recently written one stands, the others are ignored and warned about.
+   */
+  private async newestLog(id: SessionId, paths: readonly string[]): Promise<string | undefined> {
+    const stamped: Array<{ path: string; mtime: number }> = []
+    for (const path of paths) {
+      try {
+        stamped.push({ path, mtime: (await stat(path)).mtimeMs })
+      } catch (error: unknown) {
+        if (!isENOENT(error)) throw error
+      }
+    }
+    stamped.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? 1 : -1))
+    const [newest, ...ignored] = stamped
+    if (newest !== undefined && ignored.length > 0) {
+      this.ctx.logger.warn(`session "${id}" has ${stamped.length} logs; using "${newest.path}" and ignoring ${ignored.map(entry => `"${entry.path}"`).join(', ')}`)
+    }
+    return newest?.path
   }
 
   // --- materialization / append / repair (file mechanics) ---
 
   /**
-   * Put a stored session's log under another project folder: a new header
-   * frame in front of the event bytes, which are copied as they are. The old
-   * log goes only after the new one is durable, so a crash leaves the session
-   * under one folder or the other, never neither.
+   * Put a stored session's log under another project folder: a new header frame in front of the
+   * event bytes, which are copied as they are. The old log goes only after the new one is
+   * durable, so a crash leaves the log under the new folder, or under both folders when it
+   * stops between the steps. Listing and loading take the newer of two. Two folders that share
+   * one project directory name rewrite the log in place.
    */
   async relocateStored(id: SessionId, cwd: string): Promise<SessionHeader> {
     await this.ensureRootEncoding()
@@ -541,20 +564,34 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
     const stored = parseHeaderMeta(header)
     if (stored === undefined || stored.id !== id) throw new Error(`corrupt session log "${from}": header does not name "${id}"`)
+    if (stored.cwd === cwd) return stored
     const meta: SessionHeader = { ...stored, cwd }
-    const to = logPath(this.root, cwd, id, this.compression)
-    if (to === from) return meta
     const line = JSON.stringify(toHeaderLine(meta)) + '\n'
-    await this.publish(meta, this.compression === 'zstd'
+    const content = this.compression === 'zstd'
       ? Buffer.concat([await compressZstdFrame(line), events])
-      : Buffer.concat([Buffer.from(line), events]))
+      : Buffer.concat([Buffer.from(line), events])
+    if (logPath(this.root, cwd, id, this.compression) === from) {
+      const tmp = await this.writeSyncedTempFile(from, content)
+      await rename(tmp, from)
+      await this.syncDir(dirname(from))
+      return meta
+    }
+    await this.publish(meta, content)
     await rm(from)
+    await this.syncDir(dirname(from))
     try {
       await rmdir(dirname(from))
+      await this.syncDir(dirname(dirname(from)))
     } catch {
       // The old folder still holds another session-local artifact, which stays with it.
     }
     return meta
+  }
+
+  /** Make a directory's entries durable; Windows has no directory handle to sync. */
+  private async syncDir(dir: string): Promise<void> {
+    /* v8 ignore next -- native Windows only */
+    if (process.platform !== 'win32') await this.syncDirPosix(dir)
   }
 
   /** Atomically write the header line + first batch (temp-write, fsync, publish). */
@@ -838,11 +875,9 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       signal?.throwIfAborted()
       if (pathExists) matches.push(path)
     }
-    if (matches.length > 1) {
-      throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
-    }
+    const found = matches.length > 1 ? await this.newestLog(id, matches) : matches[0]
     signal?.throwIfAborted()
-    return matches[0]
+    return found
   }
 
   /** Require an existing configured root to be a readable directory. */

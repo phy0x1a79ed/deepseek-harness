@@ -38,6 +38,68 @@ export interface ApiRemoteAgentOptions {
   ) => AgentSetup | Promise<AgentSetup>
   /** Receive the handle of each Agent this resolver resumes; only its holder can dispose that Agent. */
   readonly onHandle?: (handle: AgentHandle) => void
+  /** Hold every lookup of a session back while the Host unloads or moves it, and report each resume to it. */
+  readonly closing?: SessionClosing
+}
+
+/**
+ * Per-session guard for the Host's close operations (unload, move). While a close runs, lookups
+ * of that identity wait, so a prompt arriving mid-close resumes the session after it and a
+ * prompt cannot land on an Agent that is going away. A close first waits for any resume still
+ * in flight, so it cannot answer "nothing to close" and let the session go live afterwards.
+ */
+export class SessionClosing {
+  private readonly closes = new Map<SessionId, Promise<void>>()
+  private readonly opens = new Map<SessionId, Promise<unknown>>()
+
+  /**
+   * Resolve once no close of the identity runs.
+   * @param id - session identity.
+   */
+  async wait(id: SessionId): Promise<void> {
+    for (let close = this.closes.get(id); close !== undefined; close = this.closes.get(id)) await close
+  }
+
+  /**
+   * Whether a close of the identity runs now.
+   * @param id - session identity.
+   * @returns true while one runs.
+   */
+  isClosing(id: SessionId): boolean {
+    return this.closes.has(id)
+  }
+
+  /**
+   * Record a resume or creation in flight, so a close waits for it.
+   * @param id - session identity.
+   * @param work - the in-flight resume or creation.
+   */
+  opening(id: SessionId, work: Promise<unknown>): void {
+    this.opens.set(id, work)
+    const clear = (): void => { if (this.opens.get(id) === work) this.opens.delete(id) }
+    work.then(clear, clear)
+  }
+
+  /**
+   * Run one close with the identity held: after earlier closes and any resume in flight.
+   * @param id - session identity.
+   * @param work - the close; it sees the live Agent a settled resume produced.
+   * @returns what `work` returns.
+   */
+  close<T>(id: SessionId, work: () => Promise<T>): Promise<T> {
+    // The identity counts as closing from this call, before any await, so an admission check
+    // made at any later point sees it.
+    const earlier = this.closes.get(id)
+    const result = (async () => {
+      await earlier
+      await this.opens.get(id)?.catch(() => undefined)
+      return await work()
+    })()
+    const done = result.then(() => undefined, () => undefined)
+    this.closes.set(id, done)
+    void done.then(() => { if (this.closes.get(id) === done) this.closes.delete(id) })
+    return result
+  }
 }
 
 /** Cold identity absent from the durable session store. */
@@ -136,6 +198,7 @@ export function createApiRemoteAgentResolver(
   }
 
   const agentFor = async (sessionId: SessionId): Promise<ApiRemoteAgentResult> => {
+    await options.closing?.wait(sessionId)
     const fenced = fencedLiveAgent(sessionId)
     if (fenced !== undefined) return fenced
     const attached = ctx.sessions.get(sessionId)
@@ -173,6 +236,7 @@ export function createApiRemoteAgentResolver(
         }
       })()
       resumes.set(sessionId, resume)
+      options.closing?.opening(sessionId, resume)
     }
     try {
       return { agent: await resume }
