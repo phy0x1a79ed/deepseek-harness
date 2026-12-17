@@ -353,3 +353,24 @@ export const sessionCancelRequestSchema = z.object({
 export const sessionCancelValueSchema = z.object({
   accepted: z.literal(true),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.cancel'>>>
+
+/** session.unload request payload. */
+export const sessionUnloadRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+}) satisfies z.ZodType<Wire<RequestPayload<'session.unload'>>>
+
+/** session.unload response value. */
+export const sessionUnloadValueSchema = z.object({
+  unloaded: z.boolean(),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.unload'>>>
+
+/** session.move request payload. */
+export const sessionMoveRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  cwd: z.string().min(1),
+}) satisfies z.ZodType<Wire<RequestPayload<'session.move'>>>
+
+/** session.move response value. */
+export const sessionMoveValueSchema = z.object({
+  cwd: z.string(),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.move'>>>

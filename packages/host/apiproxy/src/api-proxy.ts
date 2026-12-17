@@ -6,11 +6,11 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import { z as zod } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -1066,6 +1066,22 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const presetSwitches = new Map<SessionId, Promise<unknown>>()
   /** Client-chosen identity creation/resume, deduplicated across concurrent retries. */
   const sessionCreations = new Map<SessionId, Promise<Agent>>()
+  /** Disposers of the agents this proxy made live: the only way to unload one. */
+  const handles = new Map<SessionId, AgentHandle>()
+  ctx.on('agent/disposed', ({ agent }) => {
+    if (handles.get(agent.id)?.agent === agent) handles.delete(agent.id)
+  })
+  /** The handle of a live ordinary session, or the error that refuses unloading it. */
+  function ownedHandle(sessionId: SessionId, agent: Agent): AgentHandle | RpcError {
+    if (hasSubagentOwner(agent.session, agent)) return subagentOwnershipError(sessionId)
+    return handles.get(sessionId)
+      ?? { code: 'agent-busy', message: `session "${sessionId}" was not started by this host`, details: { reason: 'not-owned' } }
+  }
+  /** Keep a live agent's handle for `session.unload` and return the agent. */
+  function retain(handle: AgentHandle): Agent {
+    handles.set(handle.agent.id, handle)
+    return handle.agent
+  }
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
@@ -1207,6 +1223,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   // restore that history under the old tool set.
   const agentFor = createApiRemoteAgentResolver(ctx, {
     agentOptions,
+    onHandle: retain,
     setup: async ({ meta, events }) =>
       (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
   })
@@ -1595,11 +1612,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // session's history was produced under that composition, and
           // rebuilding it differently would replay tool calls the model can no
           // longer make.
-          return (await ctx.agents.resume({
+          return retain(await ctx.agents.resume({
             resumeSessionId: sessionId,
             agentOptions: agentOptions(),
             setup: (await composeAgent(storedPreset)).setup,
-          })).agent
+          }))
         }
 
         try {
@@ -1608,7 +1625,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
         }
         const composition = await composeAgent(presetId)
-        return (await ctx.agents.create({
+        return retain(await ctx.agents.create({
           sessionId,
           agentOptions: agentOptions(),
           meta: {
@@ -1616,7 +1633,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
           },
           setup: composition.setup,
-        })).agent
+        }))
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while
         // this operation crossed an asynchronous persistence/filesystem step.
@@ -1942,7 +1959,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       // Logs without a cwd are not served; every session records its project
       // at create time.
       async list(request) {
-        const archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+        const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds)
         const items = (await listVisibleSessionSummaries())
           .map(item => archived.has(item.sessionId) ? { ...item, archived: true as const } : item)
         return ok(request, { items })
@@ -2323,7 +2340,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // plane, composing nothing would leave the child with no tools at all.
         const forkComposition = await composeAgent(resolveSessionPreset(source))
         try {
-          await ctx.agents.create({
+          retain(await ctx.agents.create({
             sessionId: childId,
             seed: events.slice(0, cut),
             meta: {
@@ -2336,7 +2353,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             },
             agentOptions: agentOptions(),
             setup: forkComposition.setup,
-          })
+          }))
         } catch (error: unknown) {
           return err(request, {
             code: 'internal',
@@ -2533,6 +2550,47 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         agent.cancel({ kind: 'user' }, { keepInbox: true })
         return Promise.resolve(ok(request, { accepted: true as const }))
+      },
+
+      async unload(request) {
+        const { sessionId } = request.payload
+        const agent = ctx.agents.get(sessionId)
+        if (agent === undefined) {
+          const stored = await ctx.get('sessionPersistence')?.list()
+          if (stored?.some(header => header.id === sessionId) === true) return ok(request, { unloaded: false })
+          return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
+        }
+        const handle = ownedHandle(sessionId, agent)
+        if (!('dispose' in handle)) return err(request, handle)
+        await handle.dispose()
+        return ok(request, { unloaded: true })
+      },
+
+      async move(request) {
+        const { sessionId, cwd } = request.payload
+        const unreadable = (): RpcResponse<{ cwd: string }> => err(request, {
+          code: 'directory-unreadable', message: `"${cwd}" is not a readable directory`, details: { path: cwd },
+        })
+        if (!isAbsolute(cwd) || !(await stat(cwd).then(info => info.isDirectory(), () => false))) return unreadable()
+        const persistence = ctx.get('sessionPersistence')
+        const stored = await persistence?.list()
+        if (persistence === undefined || stored?.some(header => header.id === sessionId) !== true) {
+          return err(request, { code: 'session-not-found', message: `session "${sessionId}" not found`, details: { sessionId } })
+        }
+        const agent = ctx.agents.get(sessionId)
+        if (agent !== undefined) {
+          const handle = ownedHandle(sessionId, agent)
+          if (!('dispose' in handle)) return err(request, handle)
+          if (agent.status !== 'idle') {
+            return err(request, { code: 'agent-busy', message: `session "${sessionId}" is running; cancel it before moving it`, details: { reason: 'running' } })
+          }
+          await handle.dispose()
+        }
+        try {
+          return ok(request, { cwd: (await persistence.relocate(sessionId, cwd)).cwd ?? cwd })
+        } catch (error: unknown) {
+          return err(request, { code: 'internal', message: `failed to move session "${sessionId}": ${String(error)}`, details: {} })
+        }
       },
     },
 

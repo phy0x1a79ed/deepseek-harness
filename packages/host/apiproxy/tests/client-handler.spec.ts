@@ -61,6 +61,8 @@ function scriptedApi(overrides: {
       }),
       updateQueue: r => ok(r, { accepted: true as const }),
       cancel: r => ok(r, { accepted: true as const }),
+      unload: r => ok(r, { unloaded: true }),
+      move: r => ok(r, { cwd: r.payload.cwd }),
       ...overrides.sessions,
     },
     subagents: {

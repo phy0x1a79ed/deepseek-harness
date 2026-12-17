@@ -529,6 +529,19 @@ describe('Host Workspace increments', () => {
     abort.abort()
   })
 
+  it('refuses to unload or move what it cannot find, and a folder that is not a readable directory', async () => {
+    const { api, root } = await harness()
+    const ghost = SessionId('session-ghost')
+    expect((await api.sessions.unload(request({ sessionId: ghost }))).result)
+      .toMatchObject({ ok: false, error: { code: 'session-not-found' } })
+    expect((await api.sessions.move(request({ sessionId: ghost, cwd: root }))).result)
+      .toMatchObject({ ok: false, error: { code: 'session-not-found' } })
+    for (const cwd of ['relative/dir', join(root, 'absent')]) {
+      expect((await api.sessions.move(request({ sessionId: ghost, cwd }))).result)
+        .toMatchObject({ ok: false, error: { code: 'directory-unreadable', details: { path: cwd } } })
+    }
+  })
+
   it('archives a session into the global set, keeps its accounting, and streams the set once', async () => {
     const { api, root } = await harness()
     const workspace = expectOk(await api.workspace.create(request({ path: stageDir(root, 'archive-home') }))).workspace

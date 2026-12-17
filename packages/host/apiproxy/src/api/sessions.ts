@@ -380,4 +380,23 @@ export interface SessionsApi {
    */
   cancel(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ accepted: true }>>
 
+  /**
+   * Frees a session's agent: stops its turn, discards pending approvals and
+   * questions, and drops the session from memory. The conversation stays on
+   * disk, so the session still lists, and the next prompt resumes it. `unloaded`
+   * is false when no agent was attached. A session that was never written (no
+   * turn has run) has nothing on disk and is gone afterwards. Session-backed
+   * subagents reject with `agent-busy`.
+   */
+  unload(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ unloaded: boolean }>>
+
+  /**
+   * Changes the folder of an idle session. The stored header and the log's
+   * place on disk follow; the agent is unloaded first, and the next prompt
+   * resumes it in the new folder, where its instruction files load afresh. A
+   * running session, a session-backed subagent and a folder that is not a
+   * readable directory are refused. The session keeps its workspace grouping.
+   */
+  move(request: RpcRequest<{ sessionId: SessionId; cwd: string }>): Promise<RpcResponse<{ cwd: string }>>
+
 }

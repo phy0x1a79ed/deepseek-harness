@@ -108,6 +108,12 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       async cancel(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { accepted: true as const } } }
       },
+      async unload(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { unloaded: true } } }
+      },
+      async move(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { cwd: request.payload.cwd } } }
+      },
     },
     subagents: {
       async list(request) {
@@ -364,6 +370,8 @@ describe('unary round trip (handler ⇄ client, no network)', () => {
       action: { kind: 'remove' },
     })).result.ok).toBe(true)
     expect((await c.sessions.cancel({ sessionId: 's' as never })).result.ok).toBe(true)
+    expect((await c.sessions.unload({ sessionId: 's' as never })).result).toEqual({ ok: true, value: { unloaded: true } })
+    expect((await c.sessions.move({ sessionId: 's' as never, cwd: '/w' })).result).toEqual({ ok: true, value: { cwd: '/w' } })
     expect((await c.host.describe({})).result.ok).toBe(true)
   })
 

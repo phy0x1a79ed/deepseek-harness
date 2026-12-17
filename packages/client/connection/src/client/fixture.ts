@@ -2600,6 +2600,12 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         }
         return ok(request, { accepted: true as const })
       },
+      unload: request => ok(request, { unloaded: false }),
+      move: request => err(request, {
+        code: 'session-not-found',
+        message: 'the fixture cannot move a session',
+        details: { sessionId: request.payload.sessionId },
+      }),
     },
     subagents: {
       list: request => ok(request, { entries: [], parentAvailable: true }),
@@ -3187,6 +3193,8 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.attachment': return this.api.sessions.attachment(request)
       case 'session.updateQueue': return this.api.sessions.updateQueue(request)
       case 'session.cancel': return this.api.sessions.cancel(request)
+      case 'session.unload': return this.api.sessions.unload(request)
+      case 'session.move': return this.api.sessions.move(request)
       case 'subagent.list': return this.api.subagents.list(request)
       case 'subagent.history': return this.api.subagents.history(request)
       case 'subagent.prompt': return this.api.subagents.prompt(request, signal)
