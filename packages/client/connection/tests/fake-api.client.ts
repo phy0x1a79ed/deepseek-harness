@@ -122,6 +122,8 @@ export class FakeApiClient implements IApiClient {
     attachment: (payload: unknown) => this.record('session.attachment', payload, this.onAttachment(payload)),
     updateQueue: (payload: unknown) => this.record('session.updateQueue', payload, this.onUpdateQueue(payload)),
     cancel: (payload: unknown) => this.record('session.cancel', payload, this.onCancel(payload)),
+    unload: (payload: unknown) => this.record('session.unload', payload, Promise.resolve(ok({ unloaded: true }))),
+    move: (payload: unknown) => this.record('session.move', payload, Promise.resolve(ok({ cwd: (payload as { cwd: string }).cwd }))),
   }
 
   readonly subagents: IApiClient['subagents'] = {
