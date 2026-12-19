@@ -337,7 +337,7 @@ describe('the boundary flush', () => {
     header(agent.session)
     ctx.planMode.set(agent, false)
     await boundary(ctx, agent, 'step-start')
-    expect(noticeTexts(agent.session)).toEqual(['The user switched this session back to the default mode.'])
+    expect(noticeTexts(agent.session)).toEqual(['The user left plan mode without approving a plan. Do not start on it.'])
   })
 
   it('stays silent when the header already reflects the flushed mode', async () => {
@@ -427,6 +427,13 @@ describe('the soft layer', () => {
     const assembly = await assembleFor(ctx, agent)
     expect(assembly.tools.map(tool => tool.name).sort()).toEqual([EXIT_PLAN_MODE, 'read', 'todo_write', 'write'])
     expect(assembly.sections.find(section => section.name === 'plan:policy')?.text).toBe(TEST_PLAN_SECTION)
+  })
+
+  it('names the session in the section', async () => {
+    const ctx = await setup({ section: 'Write plans/{{session}}.md' })
+    const agent = await agentWithSession(ctx, 'agent-1', { active: true })
+    const assembly = await assembleFor(ctx, agent)
+    expect(assembly.sections.find(section => section.name === 'plan:policy')?.text).toBe(`Write plans/${agent.session.id}.md`)
   })
 
   it('leaves foreign assemble additions alone (no assemble-layer filtering)', async () => {

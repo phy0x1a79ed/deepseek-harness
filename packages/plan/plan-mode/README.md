@@ -35,7 +35,7 @@ When the composition mounts `ctx.sessionProjections` ([`@deepseek-ai/dsh-session
       plan through exit_plan_mode.
 ```
 
-`section` is required and non-empty. Unknown keys fail at load. The package does not accept arbitrary named modes, tool filters, sandbox settings, or approval policy.
+`section` is required and non-empty. `{{session}}` in it becomes the session's id, so the guidance can name one plan file per session. Unknown keys fail at load. The package does not accept arbitrary named modes, tool filters, sandbox settings, or approval policy.
 
 Design: [plan-specific collaboration state](../../../.agents/notes/implemented/simplification/2026-07-22-plan-specific-collaboration-state.md).
 
@@ -45,7 +45,7 @@ Design: [plan-specific collaboration state](../../../.agents/notes/implemented/s
 
 #### What the model sees
 
-While plan mode is active, the model sees the deployment's exact `section` text at prompt order 50; inactive mode contributes no text.
+While plan mode is active, the model sees the deployment's `section` text, with `{{session}}` filled in, at prompt order 50; inactive mode contributes no text.
 
 ##### Configuration example
 

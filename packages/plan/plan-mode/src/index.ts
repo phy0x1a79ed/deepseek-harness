@@ -68,7 +68,10 @@ export const EXIT_PLAN_MODE = 'exit_plan_mode'
 
 /** Deployment-owned plan guidance. */
 export interface PlanModeConfig {
-  /** Guidance rendered as the `plan:policy` prompt section while plan mode is active. */
+  /**
+   * Guidance rendered as the `plan:policy` prompt section while plan mode is active.
+   * `{{session}}` becomes the session's id, so the guidance can name a file of its own per session.
+   */
   section: string
 }
 
@@ -246,7 +249,9 @@ export class PlanModeController extends Service {
       text: (context) => {
         if (context.agent === undefined) return ''
         const pending = this.pendingIntents.get(context.agent.session)
-        return (pending?.active ?? foldPlanMode(context.agent.session.events)) ? this.section : ''
+        return (pending?.active ?? foldPlanMode(context.agent.session.events))
+          ? this.section.replaceAll('{{session}}', context.agent.session.id)
+          : ''
       },
     })
 
@@ -502,7 +507,7 @@ export class PlanModeController extends Service {
     if (told === undefined || told === target) return
     const text = target
       ? 'The user switched this session to plan mode.'
-      : 'The user switched this session back to the default mode.'
+      : 'The user left plan mode without approving a plan. Do not start on it.'
     return createUserMessage({
       content: [{ type: 'text', text }],
       // The narration is already one sentence, so it is its own summary.
