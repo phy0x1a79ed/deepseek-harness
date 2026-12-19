@@ -20,7 +20,7 @@ async function harness(): Promise<{ ctx: Context; api: ApiProxy }> {
 
 function agent(ctx: Context): Agent {
   const session = ctx.sessions.create()
-  const value = { id: session.id, session, status: 'idle', ctx } as Agent
+  const value = { id: session.id, session, status: 'idle', ctx, inbox: { hasPending: false } } as Agent
   ctx.agents.register(value)
   return value
 }
@@ -70,7 +70,7 @@ function answer(
 }
 
 describe('question response validation', () => {
-  it('accepts selected options with custom text for multi-select questions', async () => {
+  it('accepts selected options with custom text for multi-select questions, which a later stream replays', async () => {
     const { ctx, api } = await harness()
     const abort = new AbortController()
     const mux = openMux(api, abort)
@@ -84,6 +84,7 @@ describe('question response validation', () => {
       }],
     })
     const envelope = await mux.waitForQuestion()
+    expect(await openMux(api, abort).waitForQuestion()).toEqual(envelope)
 
     expect(await api.respond(answer(envelope, ['Code', 'Docs'], 'Release notes')))
       .toEqual({ accepted: true })

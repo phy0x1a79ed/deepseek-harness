@@ -19,9 +19,12 @@ export const inject = ['invariants']
  */
 function validateEvent(event: SessionEvent, fail: InvariantFailure): void {
   if (event.type !== 'plan/mode') return
-  const active = (event.data as { active?: unknown }).active
+  const { active, ended } = event.data as { active?: unknown; ended?: unknown }
   if (typeof active !== 'boolean') {
     fail(`plan/mode carries invalid active state ${JSON.stringify(active)}; expected a boolean`)
+  }
+  if (ended !== undefined && (active || (ended !== 'approved' && ended !== 'dropped'))) {
+    fail(`plan/mode with active ${JSON.stringify(active)} carries invalid ending ${JSON.stringify(ended)}; expected approved or dropped on an exit`)
   }
 }
 

@@ -12,8 +12,8 @@ async function setup(): Promise<Context> {
   return ctx
 }
 
-function event(active: unknown): SessionEvent {
-  return { type: 'plan/mode', seq: 0, time: 0, data: { active } } as SessionEvent
+function event(active: unknown, ended?: unknown): SessionEvent {
+  return { type: 'plan/mode', seq: 0, time: 0, data: { active, ...ended !== undefined && { ended } } } as SessionEvent
 }
 
 function emitTurnStart(ctx: Context, session: Session): void {
@@ -24,12 +24,14 @@ function emitTurnStart(ctx: Context, session: Session): void {
 }
 
 describe('plan-mode stream invariants', () => {
-  it('accepts either boolean state', async () => {
+  it('accepts either boolean state, and an exit with or without its ending', async () => {
     const ctx = await setup()
     const session = Session.create(SessionId('plan-state'))
     emitTurnStart(ctx, session)
     expect(() => { ctx.emit('session/event', session, event(true)) }).not.toThrow()
-    expect(() => { ctx.emit('session/event', session, event(false)) }).not.toThrow()
+    for (const ended of [undefined, 'approved', 'dropped']) {
+      expect(() => { ctx.emit('session/event', session, event(false, ended)) }).not.toThrow()
+    }
     ctx.emit('session/event', session, {
       type: 'turn/end', seq: 3, time: 3, data: { turn: 1, reason: { kind: 'completed' } },
     })
@@ -41,6 +43,12 @@ describe('plan-mode stream invariants', () => {
     emitTurnStart(ctx, session)
     expect(() => { ctx.emit('session/event', session, event(active)) })
       .toThrow(/expected a boolean/)
+  })
+
+  it.each([[true, 'approved'], [false, 'finished']])('rejects active %j with the ending %j', async (active, ended) => {
+    const ctx = await setup()
+    expect(() => { ctx.emit('session/event', Session.create(SessionId('ending')), event(active, ended)) })
+      .toThrow(/invalid ending/)
   })
 
   it('accepts standalone plan state between turns (the idle immediate commit)', async () => {

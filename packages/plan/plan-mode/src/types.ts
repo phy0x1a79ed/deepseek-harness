@@ -8,17 +8,24 @@
  * @module @deepseek-ai/dsh-plan-mode/types
  */
 
+/** How plan mode ended: the user approved the plan through `exit_plan_mode`, or left without approving one. */
+export type PlanEnding = 'approved' | 'dropped'
+
 /**
  * The plan projection's wire value. `active` is the logged state in force
  * (the last `plan/mode`, inactive before the first); `pending` is true while
  * a logged `/plan` selection targets a state other than `active`, has not
  * failed through its paired `command/done`, and no later `plan/mode` event has
- * recorded that state. Capability absence (plan-mode not composed) is the
+ * recorded that state. `since` is when plan mode last began, in epoch
+ * milliseconds, and `ended` is how it last ended; a new plan mode keeps
+ * `ended`. Each is absent while the log does not say. Capability absence (plan-mode not composed) is the
  * key's absence, never a value.
  */
 export interface PlanProjection {
   active: boolean
   pending: boolean
+  since?: number
+  ended?: PlanEnding
 }
 
 declare module '@deepseek-ai/dsh-session-projection/types' {

@@ -36,7 +36,7 @@ import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import type { CommandId } from '@deepseek-ai/dsh-commands'
 // Type-only: resolves ctx.sessionProjections for the optional unit child.
 import type {} from '@deepseek-ai/dsh-session-projection'
-import type { PlanProjection } from './types.ts'
+import type { PlanEnding, PlanProjection } from './types.ts'
 // The `plan` projection-key declaration lives in src/types.ts (its one home);
 // this re-export projects the type face onto the package root AND keeps the
 // module edge in the emitted index.d.ts, so aggregate programs consuming the
@@ -48,9 +48,10 @@ declare module '@deepseek-ai/dsh-session/types' {
     /**
      * Whether plan mode is in force from this point on: log-only, non-surface,
      * whole-value replace. The last `plan/mode` wins; a log with none folds to
-     * inactive through {@link foldPlanMode}.
+     * inactive through {@link foldPlanMode}. An event that ends plan mode says
+     * how in `ended`; logs from builds that did not record it omit the field.
      */
-    'plan/mode': { active: boolean }
+    'plan/mode': { active: boolean; ended?: PlanEnding }
   }
 }
 
@@ -141,13 +142,16 @@ export function foldPlanMode(events: readonly SessionEvent[], end = events.lengt
 }
 
 /**
- * Projection unit state: the logged mode, the latest successful `/plan`
+ * Projection unit state: the logged mode, when it last began and how it last
+ * ended (null when the log does not say), the latest successful `/plan`
  * selection not yet resolved by a `plan/mode` commit, and an execution whose
  * paired `command/done` has not settled. Plain JSON (persisted-cache
  * precondition).
  */
 interface PlanUnitState {
   active: boolean
+  since: number | null
+  ended: PlanEnding | null
   /** The selection's target mode; null when no selection is outstanding. */
   wanted: boolean | null
   /** The latest plan command awaiting its paired settlement. */
@@ -160,8 +164,12 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
+const planEndingSchema: ZodType<PlanEnding> = zod.enum(['approved', 'dropped'])
+
 const planUnitStateSchema: ZodType<PlanUnitState> = zod.object({
   active: zod.boolean(),
+  since: zod.number().nullable(),
+  ended: planEndingSchema.nullable(),
   wanted: zod.boolean().nullable(),
   running: zod.object({
     commandId: zod.string() as unknown as ZodType<CommandId>,
@@ -173,6 +181,8 @@ const planUnitStateSchema: ZodType<PlanUnitState> = zod.object({
 const planProjectionSchema: ZodType<PlanProjection> = zod.object({
   active: zod.boolean(),
   pending: zod.boolean(),
+  since: zod.number().exactOptional(),
+  ended: planEndingSchema.exactOptional(),
 })
 
 /** Whether the log holds an opened turn without its closing `turn/end`. */
@@ -210,10 +220,10 @@ export class PlanModeController extends Service {
 
   /**
    * Latest selection per session awaiting the next accepted in-turn pre-step.
-   * `narrate` is true for user selections and false for the exit tool, whose
-   * result already narrates the transition.
+   * `approved` marks the exit tool's approval, whose result already narrates
+   * the transition; every other selection is a user's.
    */
-  private readonly pendingIntents = new WeakMap<Session, { active: boolean; narrate: boolean }>()
+  private readonly pendingIntents = new WeakMap<Session, { active: boolean; approved: boolean }>()
 
   constructor(ctx: Context, config: PlanModeConfig = { section: '' }) {
     super(ctx, 'planMode')
@@ -237,7 +247,7 @@ export class PlanModeController extends Service {
         ctx.logger.warn('dsh-plan-mode: failed to append selected plan mode at step start: %o', error)
         return decision
       }
-      return !pending.narrate || narration === undefined
+      return pending.approved || narration === undefined
         ? decision
         : { ...decision, messages: [...decision.messages, narration] }
     })
@@ -256,7 +266,7 @@ export class PlanModeController extends Service {
     })
 
     // The plan projection unit (session-projection RFC): a pure event fold
-    // serving clients the whole {active, pending} value. `command/run`
+    // serving clients the whole plan-mode state. `command/run`
     // records the user's logged /plan selection, its paired `command/done`
     // keeps only successful selections, and `plan/mode` records that
     // selection and clears it. Pending is thereby a pure
@@ -267,7 +277,7 @@ export class PlanModeController extends Service {
       projectionCtx.sessionProjections.register<'plan', PlanUnitState>({
         key: 'plan',
         stateSchema: planUnitStateSchema,
-        init: () => ({ active: false, wanted: null, running: null }),
+        init: () => ({ active: false, since: null, ended: null, wanted: null, running: null }),
         apply: (state, event) => {
           if (event.type === 'command/run' && event.data.name === 'plan') {
             if (event.data.args === undefined) return state
@@ -281,7 +291,10 @@ export class PlanModeController extends Service {
             return { ...state, wanted, running: null }
           }
           if (event.type === 'plan/mode') {
-            return { ...state, active: event.data.active, wanted: null }
+            const { active, ended = null } = event.data
+            return active
+              ? { ...state, active, since: event.time, wanted: null }
+              : { ...state, active, ended, wanted: null }
           }
           return state
         },
@@ -289,10 +302,15 @@ export class PlanModeController extends Service {
           viewSchema: planProjectionSchema,
           view: (state) => {
             const wanted = state.running?.wanted ?? state.wanted
-            return { active: state.active, pending: wanted !== null && wanted !== state.active }
+            return {
+              active: state.active,
+              pending: wanted !== null && wanted !== state.active,
+              ...(state.since !== null && { since: state.since }),
+              ...(state.ended !== null && { ended: state.ended }),
+            }
           },
         },
-        stateVersion: 2,
+        stateVersion: 3,
       })
     })
 
@@ -418,7 +436,7 @@ export class PlanModeController extends Service {
         // Keep plan guidance for the rest of this assistant tool batch. The
         // silent selection is appended at the next accepted in-turn pre-step,
         // before its request assembly.
-        this.pendingIntents.set(agent.session, { active: false, narrate: false })
+        this.pendingIntents.set(agent.session, { active: false, approved: true })
         return { approved: true }
       },
       presentCall: args => ({
@@ -470,17 +488,15 @@ export class PlanModeController extends Service {
     const target = pending?.active ?? foldPlanMode(session.events)
     if (active === target) return 'noop'
     if (hasOpenTurn(session.events)) {
-      this.pendingIntents.set(session, { active, narrate: true })
+      this.pendingIntents.set(session, { active, approved: false })
       return foldPlanMode(session.events) === active ? 'cancelled' : 'queued'
     }
-    // No open turn: commit now. Delete only after append succeeds so a
-    // failed durable write leaves the selection retryable, not dropped.
+    // No open turn: commit now.
     if (active === foldPlanMode(session.events)) {
       this.pendingIntents.delete(session)
       return 'cancelled'
     }
-    session.append('plan/mode', { active })
-    this.pendingIntents.delete(session)
+    this.commit(session, active, false)
     const narration = this.narration(session, active)
     if (narration !== undefined) agent.inject(narration)
     return 'committed'
@@ -495,9 +511,12 @@ export class PlanModeController extends Service {
       this.pendingIntents.delete(session)
       return
     }
-    session.append('plan/mode', { active: target })
-    // Delete only after append succeeds so a later accepted in-turn pre-step
-    // can retry a failed durable write.
+    this.commit(session, target, pending.approved)
+  }
+
+  /** Log one switch. Delete its selection only after append succeeds, so a failed durable write stays retryable. */
+  private commit(session: Session, active: boolean, approved: boolean): void {
+    session.append('plan/mode', active ? { active } : { active, ended: approved ? 'approved' : 'dropped' })
     this.pendingIntents.delete(session)
   }
 
